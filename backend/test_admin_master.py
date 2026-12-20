@@ -33,6 +33,8 @@ HASH_ADMIN = generate_password_hash(SENHA_ADMIN, method="pbkdf2:sha256:1000")
 os.environ["ADMIN_MASTER_PASSWORD_HASH"] = HASH_ADMIN
 os.environ["ADMIN_MASTER_SECRET"] = "segredo-admin-de-teste-com-mais-de-32-bytes"
 os.environ.pop("ADMIN_MASTER_TOKEN", None)
+os.environ.pop("ADMIN_MASTER_USERNAME", None)  # padrão: DuJao22
+os.environ.pop("ADMIN_MASTER_PASSWORD", None)
 
 import admin_master  # noqa: E402,F401
 import selfservice  # noqa: E402
@@ -57,6 +59,8 @@ class AdminMasterTest(unittest.TestCase):
         os.environ["ADMIN_MASTER_PASSWORD_HASH"] = HASH_ADMIN
         os.environ["ADMIN_MASTER_SECRET"] = "segredo-admin-de-teste-com-mais-de-32-bytes"
         os.environ.pop("ADMIN_MASTER_TOKEN", None)
+        os.environ.pop("ADMIN_MASTER_USERNAME", None)
+        os.environ.pop("ADMIN_MASTER_PASSWORD", None)
         self.client = app.test_client()
         self._seq = 0
 
@@ -100,8 +104,9 @@ class AdminMasterTest(unittest.TestCase):
         self.cadastrar_loja(dados["token_debug"], slug=slug, nicho=nicho, nome=nome)
         return dados
 
-    def login_admin(self, senha=SENHA_ADMIN):
-        return self.client.post("/api/admin/login", json={"senha": senha})
+    def login_admin(self, senha=SENHA_ADMIN, usuario="DuJao22"):
+        return self.client.post(
+            "/api/admin/login", json={"usuario": usuario, "senha": senha})
 
     def headers_admin(self):
         resp = self.login_admin()
@@ -125,6 +130,7 @@ class AdminMasterTest(unittest.TestCase):
         dados = resp.get_json()
         self.assertTrue(dados["ok"])
         self.assertEqual(dados["role"], "admin_master")
+        self.assertEqual(dados["usuario"], "DuJao22")
         self.assertTrue(dados["token"])
         self.assertTrue(dados["expira_em"])
         # E o JWT abre os endpoints admin.
@@ -134,15 +140,58 @@ class AdminMasterTest(unittest.TestCase):
 
     def test_login_errado_401_generico(self):
         for senha in ("errada", "", None):
-            resp = self.client.post("/api/admin/login", json={"senha": senha})
+            resp = self.login_admin(senha=senha)
             self.assertEqual(resp.status_code, 401)
             self.assertEqual(resp.get_json()["erro"], "credenciais inválidas")
+        # Usuário errado/ausente responde igual (não entrega qual falhou),
+        # mesmo com a senha certa; maiúsculas/minúsculas não importam.
+        for usuario in ("outro-usuario", "", None):
+            resp = self.login_admin(usuario=usuario)
+            self.assertEqual(resp.status_code, 401)
+            self.assertEqual(resp.get_json()["erro"], "credenciais inválidas")
+        resp = self.client.post("/api/admin/login", json={"senha": SENHA_ADMIN})
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(self.login_admin(usuario="dujao22").status_code, 200)
+        self.assertEqual(self.login_admin(usuario=" DUJAO22 ").status_code, 200)
+
+    def test_login_usuario_e_senha_em_texto_env(self):
+        # Só ADMIN_MASTER_PASSWORD (sem hash/token): usuário padrão DuJao22.
+        os.environ.pop("ADMIN_MASTER_PASSWORD_HASH")
+        os.environ["ADMIN_MASTER_PASSWORD"] = "senha-texto-de-teste"
+        resp = self.login_admin(senha="senha-texto-de-teste")
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        self.assertEqual(resp.get_json()["usuario"], "DuJao22")
+        # A senha em texto nunca volta na resposta.
+        self.assertNotIn("senha-texto-de-teste", json.dumps(resp.get_json()))
+        headers = {"Authorization": f"Bearer {resp.get_json()['token']}"}
+        self.assertEqual(
+            self.client.get("/api/admin/resumo", headers=headers).status_code, 200)
+        self.assertEqual(
+            self.login_admin(senha="senha-texto-de-teste",
+                             usuario="outro").status_code, 401)
+        self.assertEqual(self.login_admin(senha="errada").status_code, 401)
+        # A senha antiga do hash não entra mais sem a env do hash.
+        self.assertEqual(self.login_admin().status_code, 401)
+
+    def test_login_usuario_customizado_env(self):
+        os.environ.pop("ADMIN_MASTER_PASSWORD_HASH")
+        os.environ["ADMIN_MASTER_USERNAME"] = "joao.admin"
+        os.environ["ADMIN_MASTER_PASSWORD"] = "senha-texto-de-teste"
+        resp = self.login_admin(senha="senha-texto-de-teste",
+                                usuario="joao.admin")
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        self.assertEqual(resp.get_json()["usuario"], "joao.admin")
+        # O padrão deixa de valer quando a env define outro usuário.
+        self.assertEqual(
+            self.login_admin(senha="senha-texto-de-teste").status_code, 401)
 
     def test_sem_env_admin_503_honesto(self):
         os.environ.pop("ADMIN_MASTER_PASSWORD_HASH")
         os.environ.pop("ADMIN_MASTER_TOKEN", None)
+        os.environ.pop("ADMIN_MASTER_PASSWORD", None)
         resp = self.login_admin()
         self.assertEqual(resp.status_code, 503)
+        self.assertIn("ADMIN_MASTER_PASSWORD", str(resp.get_json()["faltando"]))
         self.assertIn("ADMIN_MASTER_PASSWORD_HASH", str(resp.get_json()["faltando"]))
         # Sem config, nem com Bearer qualquer os endpoints abrem.
         resp = self.client.get(
