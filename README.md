@@ -12,8 +12,10 @@ ambiente obrigatórias.**
    (o `render.yaml` da raiz já descreve tudo: instala o Python,
    compila os dois frontends e sobe o Flask servindo tudo).
 2. **Abra `/setup`** no endereço do serviço. Só três coisas:
-   usuário administrador, senha do administrador e — se quiser — a
-   connection string do SQLite Cloud (vazio = banco local).
+   usuário administrador, senha do administrador e — se quiser — o
+   banco na nuvem: URL + token do **Turso** (recomendado, grátis) ou
+   connection string do SQLite Cloud (vazio = banco local). Passo a
+   passo do Turso na seção "Banco grátis no Turso" abaixo.
    Salvar e pronto: o `/setup` fecha e os segredos internos são
    gerados pelo próprio sistema e guardados no banco.
 3. **Única cola externa:** na tela que aparece (e depois em
@@ -35,9 +37,10 @@ ambiente obrigatórias.**
    senha/usuário, connection string do banco).
 
 Se o Render redeployar e zerar o disco local, basta abrir `/setup`
-de novo e informar a mesma connection string do SQLite Cloud: o
-sistema reconhece a configuração que já existe lá e reconecta sem
-apagar nada (a senha continua a mesma).
+de novo e informar a mesma URL + token do Turso (ou a mesma
+connection string do SQLite Cloud): o sistema reconhece a
+configuração que já existe lá e reconecta sem apagar nada (a senha
+continua a mesma).
 
 ## Oferta
 
@@ -51,6 +54,41 @@ no banco fica só o hash SHA-256) e libera o cadastro da loja.
 Reembolso ou chargeback desativa a loja, invalida o token e libera a
 vaga. Pix/boleto apenas gerado não libera nada — só o pagamento
 aprovado.
+
+### Banco grátis no Turso — passo a passo (recomendado)
+
+O SQLite Cloud bloqueou a criação de projetos novos, então o banco
+durável agora é o **Turso** (grátis, compatível com SQLite). O João
+faz só isto, uma vez:
+
+1. Entrar em **https://turso.tech** e criar a conta grátis (pode
+   entrar com GitHub ou Google — ele mesmo digita login/senha lá).
+2. No painel (app.turso.tech), clicar em **Create Database**, dar o
+   nome `plataforma-loja-global`, escolher a região mais perto
+   (América do Sul, se aparecer) e criar.
+3. Na lista de bancos, abrir o menu do banco criado e clicar em
+   **Copy URL** — é algo como `libsql://plataforma-loja-global-....turso.io`.
+4. No mesmo menu, clicar em **Create Token** (token com permissão de
+   escrita/leitura, sem expiração) e copiar o token — ele aparece uma
+   vez só.
+5. Abrir o **`/setup`** do sistema e colar: a URL no campo
+   "Banco na nuvem" e o token no campo "Token do Turso", junto com
+   usuário e senha do administrador. Salvar.
+   - Se o sistema já estiver configurado no banco local, colar os
+     mesmos dois valores em **`/admin/configuracoes` → Banco de
+     dados** (trocar de banco não copia os dados atuais; fazer antes
+     de ter cliente pagante).
+6. Conferir `GET /api/health`: deve responder `"banco": "turso"`.
+
+**URL e token vão só no `/setup` (ou em Configurações) — nunca no
+chat, nunca no repositório.** O sistema testa a conexão antes de
+aceitar e nunca mostra o token de volta. Se o Render redeployar e
+zerar o disco local, basta repetir o `/setup` colando a mesma URL e
+token: a configuração que já existe no Turso é reconhecida e nada é
+apagado.
+
+Também continua aceito o SQLite Cloud (`sqlitecloud://...`), se um
+dia a criação de projetos liberar.
 
 ## Arquitetura multi-loja
 
@@ -107,22 +145,26 @@ fidelidade (selos, QR Code, resgate, Google Wallet) e health check.
 Nada de um servidor por cliente: escalar é adicionar linhas no banco,
 não infraestrutura.
 
-### Banco SQLite Cloud via env
+### Banco na nuvem: Turso (recomendado) ou SQLite Cloud
 
-O banco durável fica **fora do Render, no SQLite Cloud** — o disco do
-Render gratuito é efêmero e zeraria pedidos, tokens e lojas a cada
-redeploy. A camada `backend/database.py` escolhe o backend pela
-variável de ambiente:
+O banco durável fica **fora do Render** — o disco do Render gratuito
+é efêmero e zeraria pedidos, tokens e lojas a cada redeploy. A URL +
+token são colados pelo João no `/setup` (ou em
+`/admin/configuracoes`) e ficam guardados no banco local de partida
+como ponteiro; nenhuma env é obrigatória. A camada
+`backend/database.py` detecta o formato:
 
-- `SQLITE_CLOUD_CONNECTION_STRING` definida → banco no SQLite Cloud
-  (driver oficial `sqlitecloud`); as tabelas são criadas com
-  `CREATE TABLE IF NOT EXISTS` na primeira conexão.
-- Sem a variável → SQLite local efêmero (`DATABASE_PATH`), apenas
-  para desenvolvimento e transição. **Nunca operar cliente pagante
-  assim.**
+- `libsql://...turso.io` + token → **Turso** (cliente oficial
+  `libsql`, conexão remota direta). Aceita tudo junto
+  (`libsql://...?authToken=...`) ou URL e token em campos separados.
+- `sqlitecloud://...` → SQLite Cloud (driver oficial `sqlitecloud`).
+- Vazio → SQLite local efêmero (`DATABASE_PATH`), apenas para
+  desenvolvimento e transição. **Nunca operar cliente pagante assim.**
 
-`GET /api/health` informa qual backend está ativo (`"banco":
-"sqlite-cloud"` ou `"sqlite3-local"`) sem expor a connection string.
+As tabelas são criadas com `CREATE TABLE IF NOT EXISTS` na primeira
+conexão. `GET /api/health` informa qual backend está ativo
+(`"banco": "turso"`, `"sqlite-cloud"` ou `"sqlite3-local"`) sem
+expor URL nem token.
 
 ### Admin geral (João)
 
@@ -148,8 +190,7 @@ painéis individuais dos lojistas:
   `GET /api/vagas` (vagas ocupadas/restantes dos primeiros 30).
 - **Serviço e segredos** — painel do Render (deploy, logs e variáveis
   de ambiente; os valores vivem só lá, nunca no repositório).
-- **Banco** — painel do SQLite Cloud (projeto, connection string e
-  dados de todas as lojas).
+- **Banco** — painel do Turso (URL, token e dados de todas as lojas).
 - **Frontends** — projetos na Vercel (vitrine e cardápio).
 
 O slug `admin` é reservado no cadastro e não pode ser usado por
@@ -241,7 +282,7 @@ vive neste repositório.
 
 | Variável | Uso |
 | --- | --- |
-| `SQLITE_CLOUD_CONNECTION_STRING` | Banco durável no SQLite Cloud. Sem ela, cai no SQLite local efêmero. |
+| `SQLITE_CLOUD_CONNECTION_STRING` | Alternativa ao `/setup`: URL+token do Turso (`libsql://...?authToken=...`) ou connection string do SQLite Cloud. Sem ela e sem `/setup`, cai no SQLite local efêmero. |
 | `KIWIFY_WEBHOOK_TOKEN` | Legado/opcional: sem ela, vale o token gerado pelo sistema no `/setup`. |
 | `PAINEL_SECRET` | Segredo do JWT do painel do lojista (32+ caracteres). |
 | `ADMIN_MASTER_USERNAME` | Usuário do login do Admin Master. Opcional: sem ela, o padrão é `DuJao22` (maiúsculas/minúsculas não importam). |
@@ -282,7 +323,7 @@ gunicorn, health check em `/api/health`). A partir deste repositório
 Depois, em **Environment**, cadastre as variáveis da tabela acima
 (as marcadas `sync: false` no `render.yaml` pedem o valor no painel).
 Faça o redeploy e confira `GET /api/health` respondendo
-`"banco": "sqlite-cloud"` antes de ter cliente pagante.
+`"banco": "turso"` (ou `"sqlite-cloud"`) antes de ter cliente pagante.
 
 ### 2. Frontends na Vercel
 
@@ -317,10 +358,10 @@ código) e, se os domínios finais mudarem, atualize `VITRINE_URL` e
 
 ```bash
 cd backend
-.venv/bin/python -m unittest test_selfservice test_admin_master -v
+.venv/bin/python -m unittest test_sistema test_turso test_selfservice test_admin_master -v
 ```
 
-São 43 testes com Flask test_client, SQLite temporário e variáveis
+São 52 testes com Flask test_client, SQLite temporário e variáveis
 de teste (sem rede): assinatura e idempotência do webhook, Pix sem
 liberação, token (status, reuso e expiração), cadastro de loja de
 roupas e de hamburgueria, regras de slug, loja pública, login e
@@ -334,9 +375,9 @@ liberar vaga e auditoria).
 
 ## Limites honestos
 
-- **Banco efêmero sem a connection string**: no fallback local do
+- **Banco efêmero sem banco na nuvem**: no fallback local do
   Render free, redeploy pode zerar pedidos, tokens e lojas. Ligar o
-  SQLite Cloud antes do primeiro cliente pagante.
+  Turso (passo a passo acima) antes do primeiro cliente pagante.
 - **E-mail de ativação ainda não é enviado**: o link fica gravado na
   tabela `outbox_emails` para o provedor transacional futuro; até lá,
   entregar pela página de obrigado ou WhatsApp assistido.
