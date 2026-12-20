@@ -100,7 +100,9 @@ painéis individuais dos lojistas:
 - **Admin Master (`/admin`)** — painel web geral, na rota `/admin`
   dos **dois** frontends (mesmo componente `AdminMaster.tsx`, mesmo
   backend: o João entra de qualquer um dos domínios). Login por
-  senha, dashboard com números reais da API (lojas, vagas dos 30,
+  usuário + senha (usuário padrão `DuJao22`, senha definida só nas
+  variáveis de ambiente do Render), dashboard com números reais da
+  API (lojas, vagas dos 30,
   tokens, compras), lista de lojas com busca e filtros, detalhe
   expansível, ativar/suspender loja, reemitir link de cadastro,
   liberar vaga e últimas ações de auditoria — tudo com confirmação
@@ -207,7 +209,9 @@ colados pelo próprio João nos painéis do Render e da Vercel.
 | `SQLITE_CLOUD_CONNECTION_STRING` | Banco durável no SQLite Cloud. Sem ela, cai no SQLite local efêmero. |
 | `KIWIFY_WEBHOOK_TOKEN` | Obrigatória: chave do HMAC-SHA1 que valida o webhook da Kiwify. |
 | `PAINEL_SECRET` | Segredo do JWT do painel do lojista (32+ caracteres). |
-| `ADMIN_MASTER_PASSWORD_HASH` | Hash (werkzeug) da senha do Admin Master. Sem ela (e sem `ADMIN_MASTER_TOKEN`), `/api/admin/*` responde 503. |
+| `ADMIN_MASTER_USERNAME` | Usuário do login do Admin Master. Opcional: sem ela, o padrão é `DuJao22` (maiúsculas/minúsculas não importam). |
+| `ADMIN_MASTER_PASSWORD` | Senha do Admin Master em texto, colada pelo João só no Render (nunca no repo/chat). Em memória, o backend compara contra um hash werkzeug dela. |
+| `ADMIN_MASTER_PASSWORD_HASH` | Alternativa: hash (werkzeug) da senha do Admin Master. Sem nenhuma credencial de senha (`ADMIN_MASTER_PASSWORD`, esta ou `ADMIN_MASTER_TOKEN`), `/api/admin/*` responde 503. |
 | `ADMIN_MASTER_SECRET` | Segredo do JWT admin (32+ caracteres). Sem ela, cai numa chave derivada do `PAINEL_SECRET`. |
 | `ADMIN_ORIGIN` | Opcional: origem exata extra liberada no CORS para o frontend do Admin Master, se ele ganhar domínio próprio. |
 | `LOJA_PIN` | PIN de carimbo/resgate do cartão fidelidade. |
@@ -281,14 +285,17 @@ cd backend
 .venv/bin/python -m unittest test_selfservice test_admin_master -v
 ```
 
-São 26 testes com Flask test_client, SQLite temporário e variáveis
+São 43 testes com Flask test_client, SQLite temporário e variáveis
 de teste (sem rede): assinatura e idempotência do webhook, Pix sem
 liberação, token (status, reuso e expiração), cadastro de loja de
 roupas e de hamburgueria, regras de slug, loja pública, login e
 edição do painel, reembolso/chargeback, vagas pós-30, regressão do
-cartão fidelidade e seleção do backend de banco (local sem env;
+cartão fidelidade, seleção do backend de banco (local sem env;
 SQLite Cloud com env fictícia e driver mockado, incluindo o health
-sem vazar a connection string).
+sem vazar a connection string) e o Admin Master (login usuário +
+senha via `ADMIN_MASTER_PASSWORD`/`_HASH`/`_TOKEN`, 503 sem env,
+resumo, lista/busca/filtros, suspender/ativar, reemitir link,
+liberar vaga e auditoria).
 
 ## Limites honestos
 
