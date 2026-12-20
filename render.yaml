@@ -1,0 +1,24 @@
+# Plataforma Loja Global — UM serviço só no Render (sistema único).
+# O Python (Flask) serve API + páginas + os dois frontends compilados.
+# NENHUMA variável de ambiente obrigatória e nenhum segredo para colar:
+# no primeiro acesso, abra /setup e defina usuário + senha do
+# administrador e, se quiser, a connection string do SQLite Cloud.
+services:
+  - type: web
+    name: plataforma-loja-global
+    runtime: python
+    plan: free
+    buildCommand: >-
+      pip install -r backend/requirements.txt &&
+      cd frontend-vitrine && npm install --legacy-peer-deps &&
+      VITE_BASE=/vitrine-app/ npm run build && cd ../frontend-cardapio &&
+      npm install --legacy-peer-deps &&
+      VITE_BASE=/cardapio-app/ npm run build
+    startCommand: cd backend && gunicorn app:app --bind 0.0.0.0:$PORT
+    healthCheckPath: /api/health
+    envVars:
+      # Opcional: caminho do banco local de partida (bootstrap).
+      # Com SQLite Cloud informado no /setup, os dados vivem no cloud;
+      # este arquivo guarda só o ponteiro para ele.
+      - key: DATABASE_PATH
+        value: /tmp/plataforma.db

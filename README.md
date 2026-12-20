@@ -1,11 +1,43 @@
-# Plataforma Loja Global — Layon Dev
+# Plataforma Loja Global — Layon Dev (sistema único)
 
-Plataforma multi-loja de vitrine digital (lojas de roupas) e cardápio
-digital (hamburguerias, lanchonetes e restaurantes), com cartão
-fidelidade, pedido montado para o WhatsApp e cadastro self-service
-após a compra. Um único repositório, um único backend e dois
-frontends — cada cliente entra como uma loja isolada dentro da
-plataforma, sem precisar de site, servidor ou banco próprios.
+Um aplicativo Python só, com tudo dentro: página de venda com
+checkout, liberação automática do cadastro após o pagamento, lojas
+de roupas e hamburguerias, cartão fidelidade, painel do lojista e
+painel do administrador. **Sem um monte de chaves e sem variáveis de
+ambiente obrigatórias.**
+
+## Como o João usa (primeiro acesso → pronto)
+
+1. **Publique um serviço só no Render** a partir deste repositório
+   (o `render.yaml` da raiz já descreve tudo: instala o Python,
+   compila os dois frontends e sobe o Flask servindo tudo).
+2. **Abra `/setup`** no endereço do serviço. Só três coisas:
+   usuário administrador, senha do administrador e — se quiser — a
+   connection string do SQLite Cloud (vazio = banco local).
+   Salvar e pronto: o `/setup` fecha e os segredos internos são
+   gerados pelo próprio sistema e guardados no banco.
+3. **Única cola externa:** na tela que aparece (e depois em
+   `/admin/configuracoes`, com botão copiar), pegue a URL e o token
+   do webhook e cadastre na Kiwify, no produto. É isso que faz o
+   pagamento aprovado liberar o link de cadastro sozinho.
+4. **Venda:** a página de oferta fica em `/` e `/comprar`, com botão
+   para o checkout da Kiwify (R$ 100). Pagou e aprovou → o cliente
+   pega o link único de cadastro em `/obrigado`, digitando o e-mail
+   da compra. O mesmo link aparece para o João no painel do admin
+   (`GET /api/admin/links-cadastro`), e ele também pode gerar link
+   manual por lá (cliente que pagou por fora).
+5. **Loja criada:** entra no ar em `/<slug>`, cartão em
+   `/<slug>/cartao`, painel do lojista em `/painel`. O **PIN de cada
+   loja é aleatório**, gerado pelo sistema na criação — visível no
+   painel do admin e no painel do lojista, e o admin pode regenerar.
+6. **Admin único** em `/admin` (lojas, links, PINs, vagas dos 30,
+   auditoria) e `/admin/configuracoes` (token do webhook, trocar
+   senha/usuário, connection string do banco).
+
+Se o Render redeployar e zerar o disco local, basta abrir `/setup`
+de novo e informar a mesma connection string do SQLite Cloud: o
+sistema reconhece a configuração que já existe lá e reconecta sem
+apagar nada (a senha continua a mesma).
 
 ## Oferta
 
@@ -197,24 +229,27 @@ npm run build   # gera dist/
 npm run lint    # tsc --noEmit
 ```
 
-## Variáveis de ambiente (só nomes)
+## Variáveis de ambiente (nenhuma obrigatória)
 
-Nenhum valor de segredo vive neste repositório. Os valores são
-colados pelo próprio João nos painéis do Render e da Vercel.
+O sistema único não precisa de nenhuma variável: usuário, senha,
+connection string e segredos internos vivem na tabela `config` do
+banco, definidos no `/setup`. A tabela abaixo é só compatibilidade
+com a instalação antiga e opções avançadas — nenhum valor de segredo
+vive neste repositório.
 
 ### Backend (Render → Environment)
 
 | Variável | Uso |
 | --- | --- |
 | `SQLITE_CLOUD_CONNECTION_STRING` | Banco durável no SQLite Cloud. Sem ela, cai no SQLite local efêmero. |
-| `KIWIFY_WEBHOOK_TOKEN` | Obrigatória: chave do HMAC-SHA1 que valida o webhook da Kiwify. |
+| `KIWIFY_WEBHOOK_TOKEN` | Legado/opcional: sem ela, vale o token gerado pelo sistema no `/setup`. |
 | `PAINEL_SECRET` | Segredo do JWT do painel do lojista (32+ caracteres). |
 | `ADMIN_MASTER_USERNAME` | Usuário do login do Admin Master. Opcional: sem ela, o padrão é `DuJao22` (maiúsculas/minúsculas não importam). |
 | `ADMIN_MASTER_PASSWORD` | Senha do Admin Master em texto, colada pelo João só no Render (nunca no repo/chat). Em memória, o backend compara contra um hash werkzeug dela. |
 | `ADMIN_MASTER_PASSWORD_HASH` | Alternativa: hash (werkzeug) da senha do Admin Master. Sem nenhuma credencial de senha (`ADMIN_MASTER_PASSWORD`, esta ou `ADMIN_MASTER_TOKEN`), `/api/admin/*` responde 503. |
 | `ADMIN_MASTER_SECRET` | Segredo do JWT admin (32+ caracteres). Sem ela, cai numa chave derivada do `PAINEL_SECRET`. |
 | `ADMIN_ORIGIN` | Opcional: origem exata extra liberada no CORS para o frontend do Admin Master, se ele ganhar domínio próprio. |
-| `LOJA_PIN` | PIN de carimbo/resgate do cartão fidelidade. |
+| `LOJA_PIN` | Só para as lojas demo estáticas. Loja de cliente usa o PIN aleatório gerado na criação. |
 | `DATABASE_PATH` | Caminho do SQLite local de fallback (dev/transição). |
 | `VITRINE_URL` / `CARDAPIO_URL` | Bases públicas dos apps, usadas nos links de ativação, loja e cartão. |
 | `GOOGLE_WALLET_ISSUER_ID` | Opcional: emissor do Google Wallet. |
