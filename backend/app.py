@@ -49,7 +49,7 @@ def cors(resp):
     if origin in ALLOWED_ORIGINS or (admin_origin and origin == admin_origin) or origin.startswith("http://localhost") or origin.startswith("http://127.0.0.1"):
         resp.headers["Access-Control-Allow-Origin"] = origin
         resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
-        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, OPTIONS"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
     return resp
 
 
@@ -454,6 +454,20 @@ _register_admin_master(
 
 
 # ---------------------------------------------------------------------------
+# SaaS completo (planos/assinaturas, vitrine com pedidos, conta do
+# cliente, painel completo do lojista, admin SaaS). Implementação em
+# saas.py; mesmo padrão de registro do selfservice/admin_master.
+# ---------------------------------------------------------------------------
+from saas import register_saas as _register_saas
+
+_register_saas(
+    app,
+    db,
+    lambda: _database_identity(os.environ.get("DATABASE_PATH", DATABASE_PATH)),
+)
+
+
+# ---------------------------------------------------------------------------
 # Páginas do sistema único (/setup, oferta/checkout, /obrigado,
 # /admin/configuracoes) — HTML do próprio Flask, sem build.
 # ---------------------------------------------------------------------------
@@ -533,8 +547,17 @@ def _tipo_da_loja(slug):
     return "vitrine"
 
 
+@app.get("/admin/saas")
+@app.get("/painel/completo")
+def _telas_saas():
+    return _servir_app("vitrine")
+
+
 @app.get("/<slug>")
 @app.get("/<slug>/cartao")
+@app.get("/<slug>/loja")
+@app.get("/<slug>/conta")
+@app.get("/<slug>/checkout")
 def _loja_publica_pagina(slug):
     if slug.strip().lower() in _RESERVADOS:
         return jsonify(erro="não encontrado"), 404
