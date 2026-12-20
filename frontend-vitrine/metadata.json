@@ -1,0 +1,6 @@
+{
+  "name": "ATELIÊ DEMO — loja demonstrativa",
+  "description": "Vitrine e catálogo digital editorial demonstrativo de moda feminina com busca, filtros, seleção de tamanho e cor, sacola lateral e pedido montado para o WhatsApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
