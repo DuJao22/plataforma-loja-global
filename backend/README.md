@@ -97,15 +97,25 @@ restaura na hora. Toda ação admin grava auditoria em `admin_acoes`
 ### Auth e variáveis de ambiente
 Sem as envs abaixo, **todo** `/api/admin/*` responde 503 honesto listando
 os nomes que faltam (nunca valores). Nenhum segredo fica no código/repo.
-- `ADMIN_MASTER_PASSWORD_HASH` — **preferida**: hash werkzeug (pbkdf2) da
+O login é **usuário + senha**:
+- `ADMIN_MASTER_USERNAME` — usuário do login admin. Opcional: sem ela, o
+  padrão é `DuJao22`. A comparação ignora maiúsculas/minúsculas e espaços
+  nas pontas.
+- `ADMIN_MASTER_PASSWORD` — senha do admin em texto, definida pelo João
+  só no painel do Render (Environment do serviço da API; declarada no
+  `render.yaml` com `sync: false`). Nunca é logada nem devolvida: em
+  memória, o backend gera uma vez o hash werkzeug dela e o login compara
+  contra esse hash.
+- `ADMIN_MASTER_PASSWORD_HASH` — alternativa: hash werkzeug (pbkdf2) da
   senha do admin. Gerar localmente sem a senha aparecer no chat/repo:
   `python3 -c "import getpass; from werkzeug.security import generate_password_hash; print(generate_password_hash(getpass.getpass()))"`
   e colar só o hash resultante no painel do Render (declarada no
   `render.yaml` com `sync: false`). O hash contém `$`: colar como está no
   painel; num `.env` local, colocar entre aspas simples.
-- `ADMIN_MASTER_TOKEN` — alternativa ao hash: token longo e aleatório
-  comparado em tempo constante com o campo `senha` do login. Se as duas
-  estiverem definidas, qualquer uma das credenciais entra.
+- `ADMIN_MASTER_TOKEN` — alternativa: token longo e aleatório
+  comparado em tempo constante com o campo `senha` do login. Se mais de
+  uma credencial de senha estiver definida, qualquer uma que conferir
+  entra — sempre junto do usuário correto.
 - `ADMIN_MASTER_SECRET` — segredo HS256 do JWT admin (32+ caracteres,
   `sync: false` no `render.yaml`). Sem ela, o JWT admin é assinado com
   `sha256("admin-master:" + PAINEL_SECRET)`: chave derivada distinta da do
@@ -115,13 +125,13 @@ os nomes que faltam (nunca valores). Nenhum segredo fica no código/repo.
   (ex.: `https://admin.exemplo.com`), quando ele tiver domínio próprio.
   `localhost` já é aceito em dev.
 
-Login: `POST /api/admin/login` `{"senha": "..."}` → JWT HS256 de 12h
-(`role=admin_master`), rate limit 10/min por IP, erro genérico 401
-("credenciais inválidas"). Os demais endpoints pedem
-`Authorization: Bearer <jwt>`.
+Login: `POST /api/admin/login` `{"usuario": "DuJao22", "senha": "..."}`
+→ JWT HS256 de 12h (`role=admin_master`), rate limit 10/min por IP, erro
+genérico 401 ("credenciais inválidas" — usuário errado e senha errada
+respondem igual). Os demais endpoints pedem `Authorization: Bearer <jwt>`.
 
 ### Endpoints
-- `POST /api/admin/login` `{senha}` → `{ok, token, role, expira_em}`
+- `POST /api/admin/login` `{usuario, senha}` → `{ok, token, role, usuario, expira_em}`
 - `GET /api/admin/resumo` → `{lojas:{total,ativas,suspensas},
   vagas:{total:30,ocupadas,livres,restantes,sem_mensalidade_disponivel},
   tokens:{pendentes,usados,expirados,invalidados,total},

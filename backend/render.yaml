@@ -16,8 +16,15 @@ services:
         sync: false
       - key: PAINEL_SECRET
         sync: false
-      # Admin Master: hash da senha do João + segredo do JWT admin.
-      # Valores colados por ele no painel; sem eles, /api/admin/* = 503.
+      # Admin Master: login usuário + senha. O usuário tem padrão
+      # DuJao22 no código (env opcional, não é segredo); a senha em
+      # texto é colada pelo João só no painel do Render. Sem credencial
+      # de senha (PASSWORD, PASSWORD_HASH ou TOKEN) + segredo do JWT,
+      # /api/admin/* = 503.
+      - key: ADMIN_MASTER_USERNAME
+        value: DuJao22
+      - key: ADMIN_MASTER_PASSWORD
+        sync: false
       - key: ADMIN_MASTER_PASSWORD_HASH
         sync: false
       - key: ADMIN_MASTER_SECRET

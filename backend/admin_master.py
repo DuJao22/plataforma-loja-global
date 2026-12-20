@@ -9,18 +9,29 @@ coluna `lojas_dinamicas.ativa` que a loja pública e o painel já
 respeitam (suspensa = 404 na pública, 403 no login/sessão do painel).
 
 Auth (nenhum segredo no código; sem env, todo /api/admin/* = 503):
-  ADMIN_MASTER_PASSWORD_HASH  hash werkzeug da senha do admin
-                              (preferido; gerar com getpass, ver README)
+  ADMIN_MASTER_USERNAME       usuário do login admin; se não definida,
+                              o padrão é "DuJao22" (comparação sem
+                              diferenciar maiúsculas/minúsculas)
+  ADMIN_MASTER_PASSWORD       senha do admin em texto, definida pelo
+                              João só no painel do Render; nunca é
+                              logada nem devolvida — em memória ela é
+                              convertida uma vez para hash werkzeug e
+                              o login compara contra esse hash
+  ADMIN_MASTER_PASSWORD_HASH  alternativa: hash werkzeug da senha
+                              (gerar com getpass, ver README)
   ADMIN_MASTER_TOKEN          alternativa: token longo comparado em
                               tempo constante com o campo `senha`
+                              (qualquer credencial de senha definida
+                              que conferir entra, sempre com o usuário)
   ADMIN_MASTER_SECRET         segredo HS256 do JWT admin (preferido)
   PAINEL_SECRET               fallback do segredo: o JWT admin é assinado
                               com sha256("admin-master:" + PAINEL_SECRET),
                               chave derivada distinta da do painel do
                               lojista — token de lojista não valida aqui
                               (e a claim role=admin_master é exigida).
-Login POST /api/admin/login {senha} -> JWT HS256 de 12h com
-claim role=admin_master, rate limit 10/min por IP e erro genérico.
+Login POST /api/admin/login {usuario, senha} -> JWT HS256 de 12h com
+claim role=admin_master, rate limit 10/min por IP e erro genérico
+(usuário errado e senha errada respondem igual).
 """
 import hashlib
 import hmac
@@ -30,7 +41,7 @@ import secrets
 from datetime import timedelta
 
 from flask import jsonify, request
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from selfservice import (
     TOKEN_VALIDADE_DIAS,
@@ -50,6 +61,7 @@ from selfservice import (
 
 SESSAO_ADMIN_HORAS = 12
 ROLE_ADMIN = "admin_master"
+USUARIO_ADMIN_PADRAO = "DuJao22"
 
 _initialized_paths = set()
 
@@ -62,10 +74,15 @@ def _erro(msg, status=400, campo=None):
 
 
 def _config_admin():
-    """Retorna (senha_hash, token, segredo_jwt, faltando[]).
+    """Config do login admin a partir das envs (dict).
 
     faltando lista só NOMES de env (nunca valores), para o 503 honesto.
     """
+    usuario = (
+        os.environ.get("ADMIN_MASTER_USERNAME", "").strip()
+        or USUARIO_ADMIN_PADRAO
+    )
+    senha_texto = os.environ.get("ADMIN_MASTER_PASSWORD", "").strip()
     senha_hash = os.environ.get("ADMIN_MASTER_PASSWORD_HASH", "").strip()
     token = os.environ.get("ADMIN_MASTER_TOKEN", "").strip()
     segredo = os.environ.get("ADMIN_MASTER_SECRET", "").strip()
@@ -78,25 +95,76 @@ def _config_admin():
                 ("admin-master:" + painel).encode("utf-8")
             ).hexdigest()
     faltando = []
-    if not senha_hash and not token:
-        faltando.append("ADMIN_MASTER_PASSWORD_HASH ou ADMIN_MASTER_TOKEN")
+    if not senha_texto and not senha_hash and not token:
+        faltando.append(
+            "ADMIN_MASTER_PASSWORD ou ADMIN_MASTER_PASSWORD_HASH"
+            " ou ADMIN_MASTER_TOKEN"
+        )
     if not segredo:
         faltando.append("ADMIN_MASTER_SECRET ou PAINEL_SECRET")
-    return senha_hash, token, segredo, faltando
+    return {
+        "usuario": usuario,
+        "senha_texto": senha_texto,
+        "senha_hash": senha_hash,
+        "token": token,
+        "segredo": segredo,
+        "faltando": faltando,
+    }
 
 
-def _senha_admin_ok(senha, senha_hash, token):
+# Hash em memória da senha em texto (ADMIN_MASTER_PASSWORD): gerado uma
+# única vez por valor de env e reaproveitado nos logins seguintes, para
+# a comparação ser sempre contra hash werkzeug. A chave do cache é o
+# SHA-256 da senha (nunca a senha em claro como chave/valor logável) e
+# só a entrada atual é mantida — trocar a env troca o hash.
+_hash_senha_texto_cache = {}
+
+
+def _hash_da_senha_texto(senha_texto):
+    chave = hashlib.sha256(senha_texto.encode("utf-8")).hexdigest()
+    if chave not in _hash_senha_texto_cache:
+        _hash_senha_texto_cache.clear()
+        _hash_senha_texto_cache[chave] = generate_password_hash(senha_texto)
+    return _hash_senha_texto_cache[chave]
+
+
+def _comparar_texto(a, b):
+    # compare_digest com str só aceita ASCII; bytes aceitam qualquer
+    # entrada do usuário sem levantar exceção.
+    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+def _credenciais_admin_ok(usuario, senha, config):
+    """Usuário + senha conferem? Erro genérico fora daqui.
+
+    Usuário compara sem diferenciar maiúsculas/minúsculas. A senha é
+    conferida contra todas as credenciais definidas (texto via hash em
+    memória, hash da env, token) mesmo se o usuário estiver errado,
+    para o tempo de resposta não entregar qual parte falhou.
+    """
     if not senha:
         return False
-    if senha_hash:
+    usuario_ok = _comparar_texto(
+        (usuario or "").strip().casefold(), config["usuario"].casefold()
+    )
+    senha_ok = False
+    if config["senha_texto"]:
         try:
-            if check_password_hash(senha_hash, senha):
-                return True
+            if check_password_hash(
+                _hash_da_senha_texto(config["senha_texto"]), senha
+            ):
+                senha_ok = True
+        except Exception:
+            pass  # nunca logar a senha; cai para as outras credenciais
+    if config["senha_hash"]:
+        try:
+            if check_password_hash(config["senha_hash"], senha):
+                senha_ok = True
         except Exception:
             pass  # hash malformado na env: cai para o token/erro genérico
-    if token:
-        return hmac.compare_digest(senha, token)
-    return False
+    if config["token"] and _comparar_texto(senha, config["token"]):
+        senha_ok = True
+    return usuario_ok and senha_ok
 
 
 def _ip():
@@ -226,7 +294,8 @@ def register_admin_master(app, get_db, database_identity):
 
     def exigir_admin():
         """Retorna None se autorizado, ou a resposta de erro (503/401)."""
-        _hash, _token, segredo, faltando = _config_admin()
+        config = _config_admin()
+        segredo, faltando = config["segredo"], config["faltando"]
         if faltando:
             return jsonify(
                 erro="admin master não configurado no servidor",
@@ -279,15 +348,16 @@ def register_admin_master(app, get_db, database_identity):
     def admin_login():
         if not _rate_limit_ok("admin-login", limite=10, janela=60):
             return _erro("muitas tentativas; aguarde um minuto", 429)
-        senha_hash, token, segredo, faltando = _config_admin()
-        if faltando:
+        config = _config_admin()
+        if config["faltando"]:
             return jsonify(
                 erro="admin master não configurado no servidor",
-                faltando=faltando,
+                faltando=config["faltando"],
             ), 503
         body = request.get_json(silent=True) or {}
-        senha = str(body.get("senha", ""))
-        if not _senha_admin_ok(senha, senha_hash, token):
+        usuario = str(body.get("usuario", "") or "")
+        senha = str(body.get("senha", "") or "")
+        if not _credenciais_admin_ok(usuario, senha, config):
             return _erro("credenciais inválidas", 401)
         conn()  # garante as tabelas (incl. admin_acoes) desde o login
         import jwt
@@ -295,12 +365,14 @@ def register_admin_master(app, get_db, database_identity):
         expira = _agora_dt() + timedelta(hours=SESSAO_ADMIN_HORAS)
         jwt_token = jwt.encode(
             {"sub": ROLE_ADMIN, "role": ROLE_ADMIN,
+             "usuario": config["usuario"],
              "iat": int(_agora_dt().timestamp()),
              "exp": int(expira.timestamp())},
-            segredo, algorithm="HS256",
+            config["segredo"], algorithm="HS256",
         )
         return jsonify(
             ok=True, token=jwt_token, role=ROLE_ADMIN,
+            usuario=config["usuario"],
             expira_em=expira.isoformat(),
         )
 
