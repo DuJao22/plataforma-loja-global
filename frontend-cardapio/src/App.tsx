@@ -29,6 +29,7 @@ import {
 } from './components/SelfService';
 import { mapearRestauranteDinamico } from './data/loja-dinamica';
 import { AdminMaster } from './components/AdminMaster';
+import { ContaCliente, LojaPublicaNova, PainelCompleto, SuperAdminSaas } from './components/LayonVitrine';
 // App instalado (tela inicial): abre direto no cartão da última loja visitada.
 if (window.location.pathname === '/' && window.matchMedia('(display-mode: standalone)').matches) {
   const ultimo = localStorage.getItem('fidelidade-ultimo-cartao');
@@ -159,9 +160,14 @@ export default function App() {
     const token = PARTES[1] ?? '';
     return token ? <AtivarLoja token={token} /> : <LojaIndisponivel slug="ativar" />;
   }
+  // Layon Vitrine: telas novas (rotas atuais seguem intactas abaixo).
+  if (SLUG === 'admin' && PARTES[1] === 'saas') return <SuperAdminSaas />;
+  if (SLUG === 'painel' && PARTES[1] === 'completo') return <PainelCompleto />;
   if (SLUG === 'painel') return <PainelLojista />;
   // Admin geral do João (mesmo componente/backend nos dois apps).
   if (SLUG === 'admin') return <AdminMaster />;
+  if (PARTES[1] === 'loja') return <LojaPublicaNova slug={SLUG} />;
+  if (PARTES[1] === 'conta') return <ContaCliente slug={SLUG} />;
   if (RESTAURANTE_ATUAL) {
     const info: InfoRestaurante = {
       slug: RESTAURANTE_ATUAL.slug,
