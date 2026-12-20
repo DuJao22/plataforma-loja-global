@@ -468,6 +468,20 @@ _register_saas(
 
 
 # ---------------------------------------------------------------------------
+# Template padrão de loja (estrutura única das lojas de referência;
+# admin troca cores/seções, loja de referência/demo por seed).
+# Implementação em template_loja.py.
+# ---------------------------------------------------------------------------
+from template_loja import register_template as _register_template
+
+_register_template(
+    app,
+    db,
+    lambda: _database_identity(os.environ.get("DATABASE_PATH", DATABASE_PATH)),
+)
+
+
+# ---------------------------------------------------------------------------
 # Páginas do sistema único (/setup, oferta/checkout, /obrigado,
 # /admin/configuracoes) — HTML do próprio Flask, sem build.
 # ---------------------------------------------------------------------------

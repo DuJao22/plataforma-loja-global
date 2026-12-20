@@ -44,6 +44,7 @@ from flask import jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import config_sistema as cfg
+import template_loja as tpl
 import database
 
 from selfservice import (
@@ -282,6 +283,7 @@ def register_admin_master(app, get_db, database_identity):
             cfg.garantir_tabela_config(c)
             cfg.garantir_coluna(c, "tokens_cadastro", "token_cifrado")
             cfg.garantir_coluna(c, "lojas_dinamicas", "pin")
+            tpl.garantir_colunas_loja(c)
             c.commit()
             _initialized_paths.add(chave)
         return c
@@ -528,6 +530,8 @@ def register_admin_master(app, get_db, database_identity):
             "criado_em": r["criado_em"],
             "num_produtos": r["num_produtos"],
             "produtos_count": r["num_produtos"],
+            "demonstrativa": bool(r["demonstrativa"])
+            if "demonstrativa" in r.keys() and r["demonstrativa"] else False,
         } for r in rows]
         return jsonify(ok=True, total=total, limite=limite, offset=offset,
                        lojas=lojas)
@@ -540,7 +544,8 @@ def register_admin_master(app, get_db, database_identity):
         if row is None:
             return None
         produtos = _serializar_produtos(c, slug)
-        loja = _serializar_loja(row, produtos)
+        loja = _serializar_loja(row, produtos,
+                                template=tpl.obter_template(c, row["nicho"]))
 
         cartao = {
             "total_cartoes": c.execute(

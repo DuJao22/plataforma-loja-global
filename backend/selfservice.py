@@ -42,6 +42,7 @@ from flask import jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import config_sistema as cfg
+import template_loja as tpl
 
 TOTAL_VAGAS = 30
 TOKEN_VALIDADE_DIAS = 7
@@ -324,19 +325,43 @@ def _validar_campos_loja(body, parcial=False):
             return None, "cidade é obrigatória", "cidade"
         dados["cidade"] = cidade
 
+    # Cor é pessoal e OPCIONAL: sem cor, a loja nasce com a cor do
+    # template padrão (e acompanha a troca do admin). Com cor, é dela.
     tem, valor = presente("cor", "cor_accent", "cor_principal")
-    if tem or not parcial:
+    if tem and str(valor or "").strip():
         cor = str(valor or "").strip()
         if not COR_RE.match(cor):
             return None, "cor deve ser hexadecimal no formato #RRGGBB", "cor"
         accent, canvas, ajustada = ajustar_cor(cor)
         dados["cor_accent"] = accent
         dados["cor_ajustada"] = ajustada
+        dados["cor_personalizada"] = 1
         tem_canvas, canvas_bruto = presente("cor_canvas")
         if tem_canvas and COR_RE.match(str(canvas_bruto).strip()):
             dados["cor_canvas"] = str(canvas_bruto).strip().lower()
         else:
             dados["cor_canvas"] = canvas
+    elif not parcial:
+        dados["cor_ajustada"] = False
+        dados["cor_personalizada"] = 0
+
+    # Campos pessoais do template (logo/ícone, banner/foto, informações).
+    for campo, limite in (("logo_url", 1000), ("banner_url", 1000)):
+        tem, valor = presente(campo)
+        if tem:
+            url = str(valor or "").strip()
+            if url and not tpl.URL_RE.match(url):
+                return None, f"{campo} deve ser um link http(s) ou vazio", campo
+            dados[campo] = url
+        elif not parcial:
+            dados[campo] = ""
+    for campo, limite in (("descricao", 500), ("endereco", 200),
+                          ("horario", 120)):
+        tem, valor = presente(campo)
+        if tem:
+            dados[campo] = str(valor or "").strip()[:limite]
+        elif not parcial:
+            dados[campo] = ""
 
     tem, valor = presente("whatsapp")
     if tem or not parcial:
@@ -375,7 +400,7 @@ def _validar_campos_loja(body, parcial=False):
     return dados, None, None
 
 
-def _serializar_loja(row, produtos=None):
+def _serializar_loja(row, produtos=None, template=None):
     loja = {
         "slug": row["slug"],
         "nicho": row["nicho"],
@@ -392,6 +417,10 @@ def _serializar_loja(row, produtos=None):
         "ativa": bool(row["ativa"]),
         "criado_em": row["criado_em"],
     }
+    if template is not None:
+        # Estrutura/seções do template padrão + campos pessoais; cor do
+        # template para quem não escolheu cor própria.
+        tpl.aplicar_template(loja, row, template)
     if produtos is not None:
         loja["produtos"] = produtos
     return loja
@@ -508,6 +537,7 @@ def register_selfservice(app, get_db, database_identity):
             cfg.garantir_tabela_config(c)
             cfg.garantir_coluna(c, "tokens_cadastro", "token_cifrado")
             cfg.garantir_coluna(c, "lojas_dinamicas", "pin")
+            tpl.garantir_colunas_loja(c)
             c.commit()
             _initialized_paths.add(chave)
         return c
@@ -739,11 +769,16 @@ def register_selfservice(app, get_db, database_identity):
     def ativar_status(token):
         if not _rate_limit_ok("ativar"):
             return _erro("muitas tentativas; aguarde um minuto", 429)
-        status, row = _status_token(conn(), token)
+        c = conn()
+        status, row = _status_token(c, token)
         return jsonify(
             status=status,
             email_mascarado=_mascarar_email(row["email"]) if row else None,
             expira_em=row["expira_em"] if row else None,
+            # Template padrão que a loja vai receber (prévia do cadastro:
+            # estrutura fixa, só o pessoal muda).
+            templates={n: tpl.obter_template(c, n)
+                       for n in ("roupa", "hamburgueria")},
         )
 
     @app.post("/api/ativar/<token>/concluir")
@@ -790,15 +825,25 @@ def register_selfservice(app, get_db, database_identity):
                 c.rollback()
                 return _erro("este slug já está em uso; escolha outro", 409, "slug")
             pin_loja = cfg.gerar_pin()  # aleatório, um por loja
+            # Nasce do template padrão: sem cor pessoal, usa a cor do
+            # template vigente (e acompanha trocas futuras do admin).
+            template = tpl.obter_template(c, nicho)
+            cor_accent = dados.get("cor_accent") or template["cores"]["accent"]
+            cor_canvas = dados.get("cor_canvas") or template["cores"]["canvas"]
             c.execute(
                 "INSERT INTO lojas_dinamicas (slug,nicho,nome,cidade,cor_accent,cor_canvas,"
-                "whatsapp,instagram,premio,meta_selos,ativa,order_id,email_dono,senha_hash,criado_em,pin)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
-                (slug, nicho, dados["nome"], dados["cidade"], dados["cor_accent"],
-                 dados["cor_canvas"], dados["whatsapp"], dados["instagram"],
+                "whatsapp,instagram,premio,meta_selos,ativa,order_id,email_dono,senha_hash,criado_em,pin,"
+                "logo_url,banner_url,descricao,endereco,horario,demonstrativa,"
+                "usa_template_padrao,cor_personalizada)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,0,1,?)",
+                (slug, nicho, dados["nome"], dados["cidade"], cor_accent,
+                 cor_canvas, dados["whatsapp"], dados["instagram"],
                  dados["premio"], dados["meta_selos"], token_row["order_id"],
                  token_row["email"], generate_password_hash(senha), _agora(),
-                 pin_loja),
+                 pin_loja, dados.get("logo_url", ""),
+                 dados.get("banner_url", ""), dados.get("descricao", ""),
+                 dados.get("endereco", ""), dados.get("horario", ""),
+                 dados.get("cor_personalizada", 0)),
             )
             for p in produtos:
                 c.execute(
@@ -825,8 +870,10 @@ def register_selfservice(app, get_db, database_identity):
             ok=True, slug=slug, nicho=nicho, pin=pin_loja,
             aviso_pin="Guarde o PIN da sua loja: é ele que carimba e "
                       "resgata o cartão fidelidade dos clientes.",
-            cor_accent=dados["cor_accent"], cor_canvas=dados["cor_canvas"],
+            cor_accent=cor_accent, cor_canvas=cor_canvas,
             cor_ajustada=dados["cor_ajustada"],
+            cor_personalizada=bool(dados.get("cor_personalizada", 0)),
+            template=template, secoes_ativas=tpl.secoes_ativas(template),
             urls=urls, url_loja=urls["loja"], url_cartao=urls["cartao"],
         ), 201
 
@@ -840,7 +887,8 @@ def register_selfservice(app, get_db, database_identity):
         if row is None or not row["ativa"]:
             return _erro("loja indisponível", 404)
         produtos = _serializar_produtos(c, row["slug"])
-        loja = _serializar_loja(row, produtos)
+        loja = _serializar_loja(row, produtos,
+                                template=tpl.obter_template(c, row["nicho"]))
         return jsonify(**loja, loja=loja, urls=_urls_loja(row["slug"], row["nicho"]))
 
     # -- painel do lojista --------------------------------------------------
@@ -915,7 +963,8 @@ def register_selfservice(app, get_db, database_identity):
             return erro
         c = conn()
         produtos = _serializar_produtos(c, row["slug"])
-        loja = _serializar_loja(row, produtos)
+        loja = _serializar_loja(row, produtos,
+                                template=tpl.obter_template(c, row["nicho"]))
         return jsonify(**loja, loja=loja, email_dono=row["email_dono"],
                        pin=row["pin"] if "pin" in row.keys() else None,
                        urls=_urls_loja(row["slug"], row["nicho"]))
@@ -965,6 +1014,7 @@ def register_selfservice(app, get_db, database_identity):
             "SELECT * FROM lojas_dinamicas WHERE slug=?", (row["slug"],)
         ).fetchone()
         produtos = _serializar_produtos(c, row["slug"])
-        loja = _serializar_loja(row, produtos)
+        loja = _serializar_loja(row, produtos,
+                                template=tpl.obter_template(c, row["nicho"]))
         return jsonify(ok=True, cor_ajustada=cor_ajustada, **loja, loja=loja,
                        urls=_urls_loja(row["slug"], row["nicho"]))

@@ -45,6 +45,7 @@ from flask import Response, jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import config_sistema as cfg
+import template_loja as tpl
 
 try:
     from admin_master import ROLE_ADMIN
@@ -436,6 +437,7 @@ def register_saas(app, get_db, database_identity):
             cfg.garantir_tabela_config(c)
             cfg.garantir_coluna(c, "lojas_dinamicas", "pin")
             cfg.garantir_coluna(c, "lojas_dinamicas", "status_loja")
+            tpl.garantir_colunas_loja(c)
             for coluna, tipo in (("sku", "TEXT"), ("custo", "REAL"),
                                  ("estoque", "INTEGER"), ("status", "TEXT"),
                                  ("destaque", "INTEGER"), ("marca", "TEXT")):
@@ -478,8 +480,8 @@ def register_saas(app, get_db, database_identity):
             return None
         return row
 
-    def _serializar_loja(row):
-        return {
+    def _serializar_loja(row, template=None):
+        loja = {
             "slug": row["slug"], "nicho": row["nicho"], "nome": row["nome"],
             "cidade": row["cidade"], "cor": row["cor_accent"],
             "cor_accent": row["cor_accent"], "cor_canvas": row["cor_canvas"],
@@ -488,6 +490,16 @@ def register_saas(app, get_db, database_identity):
             "meta": row["meta_selos"], "ativa": bool(row["ativa"]),
             "status_loja": _status_loja(row), "criado_em": row["criado_em"],
         }
+        if template is not None:
+            tpl.aplicar_template(loja, row, template)
+        else:
+            loja["demonstrativa"] = bool(_get(row, "demonstrativa", 0))
+            loja["logo_url"] = _get(row, "logo_url", "") or ""
+            loja["banner_url"] = _get(row, "banner_url", "") or ""
+            loja["descricao"] = _get(row, "descricao", "") or ""
+            loja["endereco"] = _get(row, "endereco", "") or ""
+            loja["horario"] = _get(row, "horario", "") or ""
+        return loja
 
     def _serializar_plano(row):
         if row is None:
@@ -818,8 +830,11 @@ def register_saas(app, get_db, database_identity):
         row = _loja_publica(c, slug)
         if row is None:
             return _erro("loja indisponível", 404)
+        template = tpl.obter_template(c, row["nicho"])
         return jsonify(
-            loja=_serializar_loja(row),
+            loja=_serializar_loja(row, template=template),
+            template=template,
+            secoes_ativas=tpl.secoes_ativas(template),
             configuracao=_configuracao(c, row["slug"]),
             categorias=_categorias(c, row["slug"]),
             produtos=_produtos_da_loja(c, row["slug"], somente_ativos=True),
