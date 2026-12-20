@@ -1,0 +1,160 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+
+  /* Paleta gastronômica refinada: pedra neutra, espresso profundo e vinho/bordeaux */
+  --color-espresso: #171311;
+  --color-espresso-soft: #231D1A;
+  --color-canvas: #F9F8F6;
+  --color-surface: #FFFFFF;
+  --color-surface-muted: #F1EFEA;
+  --color-ink: #1C1816;
+  --color-ink-muted: #5C534E;
+  --color-line: #E5E0D8;
+  --color-accent: #7A1F2B;
+  --color-accent-hover: #621721;
+  --color-amber-warm: #B87B35;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: var(--font-sans);
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+/* Utilitário para esconder barra de rolagem nas abas horizontais mobile */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Animações leves baseadas apenas em transform e opacity */
+@keyframes fadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes drawerIn {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes sheetUp {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes overlayFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fade-slide {
+  animation: fadeSlideIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-drawer-in {
+  animation: drawerIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-sheet-up {
+  animation: sheetUp 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-overlay-fade {
+  animation: overlayFade 0.2s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-fade-slide,
+  .animate-drawer-in,
+  .animate-sheet-up,
+  .animate-overlay-fade {
+    animation: none !important;
+  }
+}
+
+/* Intro/portfólio Layon Dev (técnicas 21st.dev adaptadas) */
+.intro-glow{position:absolute;inset:-40% -20% auto;height:560px;background:radial-gradient(closest-side,rgb(194 65 12/.5),transparent 70%),radial-gradient(closest-side at 82% 18%,rgb(255 178 94/.32),transparent 70%);filter:blur(10px);pointer-events:none}
+.intro-gradiente{background:linear-gradient(92deg,#ffb25e,#ff5a1a);-webkit-background-clip:text;background-clip:text;color:transparent}
+.intro-contorno{-webkit-text-stroke:1.5px rgb(250 246 240/.5);color:transparent}
+.intro-cta{background:linear-gradient(92deg,#ffb25e,#ff7a1a);box-shadow:0 14px 34px -12px rgb(255 122 26/.65);transition:transform .25s ease}
+.intro-cta:hover{transform:translateY(-2px)}
+.intro-preco{font-size:20px;color:#ffb25e}
+.intro-card{transition:transform .35s cubic-bezier(.16,1,.3,1),border-color .35s,box-shadow .35s}
+.intro-card:hover{transform:translateY(-4px);border-color:rgb(255 178 94/.45);box-shadow:0 24px 44px -24px rgb(255 122 26/.5)}
+.intro-card-preco{background:linear-gradient(135deg,#ffb25e,#ff7a1a)}
+.intro-loja{transition:transform .35s cubic-bezier(.16,1,.3,1),border-color .35s,box-shadow .35s}
+.intro-loja:hover{transform:translateY(-4px);border-color:var(--loja-cor);box-shadow:0 26px 48px -26px var(--loja-cor)}
+.intro-loja-barra{position:absolute;inset:0 auto 0 0;width:5px;background:var(--loja-cor)}
+.intro-cta-final{background:linear-gradient(135deg,#7c2d12,#c2410c 48%,#ff7a1a)}
+@keyframes intro-marquee{from{transform:translate3d(0,0,0)}to{transform:translate3d(-50%,0,0)}}
+.intro-marquee-track{display:flex;width:max-content;animation:intro-marquee 24s linear infinite;will-change:transform}
+@keyframes intro-rise{from{opacity:0;transform:translate3d(0,18px,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+.intro-rise{animation:intro-rise .65s cubic-bezier(.16,1,.3,1) both}
+.intro-delay-1{animation-delay:80ms}.intro-delay-2{animation-delay:160ms}
+@media (prefers-reduced-motion: reduce){.intro-marquee-track,.intro-rise{animation:none}.intro-cta,.intro-card,.intro-loja{transition:none}.intro-cta:hover,.intro-card:hover,.intro-loja:hover{transform:none}}
+
+/* FULL BANNER + cards animados (intro portfólio) */
+.fullbanner{isolation:isolate;color:#fff7ed}
+.fullbanner-bg{position:absolute;inset:0;background:linear-gradient(115deg,#431407,#9a3412 38%,#ea580c 62%,#f59e0b);background-size:220% 220%;animation:fullbanner-grad 9s ease-in-out infinite alternate}
+.fullbanner-bg::after{content:"";position:absolute;inset:0;background:radial-gradient(closest-side at 18% 8%,rgb(255 237 213/.3),transparent 70%),radial-gradient(closest-side at 88% 90%,rgb(255 122 26/.45),transparent 70%)}
+@keyframes fullbanner-grad{from{background-position:0% 40%}to{background-position:100% 60%}}
+.fullbanner-selo{display:inline-block;background:#fff7ed;color:#9a3412;font-weight:900;font-size:11px;letter-spacing:.2em;text-transform:uppercase;padding:6px 14px;border-radius:999px;animation:fullbanner-pulso 1.8s ease-in-out infinite}
+@keyframes fullbanner-pulso{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgb(255 247 237/.45)}50%{transform:scale(1.06);box-shadow:0 0 0 12px rgb(255 247 237/0)}}
+.fullbanner-contorno{-webkit-text-stroke:2px rgb(255 247 237/.85);color:transparent}
+.fullbanner-preco{font-size:1.35em;background:#1c0a02;color:#ffb25e;padding:1px 12px;border-radius:999px;white-space:nowrap}
+.fullbanner-fileiras{position:relative;padding:14px 0 18px;display:grid;gap:10px;mask-image:linear-gradient(90deg,transparent,#000 6%,#000 94%,transparent)}
+.fullbanner-track{display:flex;width:max-content;animation:fullbanner-rola 34s linear infinite;will-change:transform}
+.fullbanner-track-rev{animation-direction:reverse;animation-duration:40s}
+@keyframes fullbanner-rola{from{transform:translate3d(0,0,0)}to{transform:translate3d(-50%,0,0)}}
+.fullbanner-chip{margin:0 6px;padding:7px 16px;border-radius:999px;background:rgb(28 10 2/.35);border:1px solid rgb(255 247 237/.35);font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;white-space:nowrap}
+.fullbanner-chip-alt{background:rgb(255 247 237/.94);color:#9a3412;border-color:transparent}
+.reveal{opacity:0;transform:translate3d(0,26px,0)}
+.reveal-in{opacity:1;transform:translate3d(0,0,0);transition:opacity .7s cubic-bezier(.16,1,.3,1),transform .7s cubic-bezier(.16,1,.3,1),border-color .35s,box-shadow .35s}
+.card-anim{position:relative;transform-style:preserve-3d;will-change:transform}
+.card-glow{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .35s;background:radial-gradient(320px circle at var(--mx,50%) var(--my,50%),var(--loja-cor,#ff7a1a),transparent 65%);mix-blend-mode:screen}
+.intro-loja:hover .card-glow,.intro-card:hover .card-glow{opacity:.22}
+.card-brilho{position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 42%,rgb(255 255 255/.16) 50%,transparent 58%);transform:translateX(-120%)}
+.intro-loja:hover .card-brilho{transition:transform .9s ease;transform:translateX(120%)}
+.intro-loja-barra{transition:width .35s ease}
+.intro-loja:hover .intro-loja-barra{width:9px}
+@media (prefers-reduced-motion: reduce){.fullbanner-bg,.fullbanner-selo,.fullbanner-track{animation:none}.reveal{opacity:1;transform:none}.reveal-in{transition:none}.card-brilho{display:none}}
