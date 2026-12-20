@@ -6,6 +6,9 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // Sistema único: Flask serve cada build sob /vitrine-app/ ou
+    // /cardapio-app/ (VITE_BASE no build do Render); dev segue em /.
+    base: process.env.VITE_BASE || '/',
     plugins: [
       react(),
       tailwindcss(),
