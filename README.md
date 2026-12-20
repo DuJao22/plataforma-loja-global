@@ -361,7 +361,7 @@ cd backend
 .venv/bin/python -m unittest discover -p 'test_*.py' -v
 ```
 
-São 63 testes com Flask test_client, SQLite temporário e variáveis
+São 71 testes com Flask test_client, SQLite temporário e variáveis
 de teste (sem rede): assinatura e idempotência do webhook, Pix sem
 liberação, token (status, reuso e expiração), cadastro de loja de
 roupas e de hamburgueria, regras de slug, loja pública, login e
@@ -421,6 +421,40 @@ confirmação manual do status), domínio próprio por loja (campo
 liberado por plano, DNS é externo), nota fiscal, API oficial do
 WhatsApp Business, recorrência automática das assinaturas,
 marketplace e app Android/iOS.
+
+## Template padrão de loja (MVP de referência)
+
+A loja de referência (visual dark profissional das demos) é o
+**template padrão único**: toda loja nova nasce com a mesma estrutura,
+seções e funcionalidades — anúncio/cabeçalho, hero com destaques,
+cartão fidelidade, benefícios/categorias, catálogo com filtros,
+como funciona/carrinho e rodapé, com pedido no WhatsApp. O lojista
+muda só o **pessoal**: nome, cidade, cores, logo/ícone, banner/fotos,
+descrição, endereço, horário, WhatsApp, Instagram, prêmio/meta do
+cartão e os produtos/itens. Estrutura não é editável por loja.
+
+- **Cadastro e painel** (`/ativar/<token>` e `/painel`): campos
+  pessoais com prévia; a cor é opcional — sem cor, a loja usa a cor
+  do template padrão e acompanha trocas futuras do admin; com cor
+  própria, mantém a dela.
+- **Admin troca o template** em `/admin` → aba **Template**: cores
+  padrão e seções ligadas/desligadas por nicho (roupa/hamburgueria).
+  A troca reflete na hora nas lojas que usam o padrão (seções para
+  todas; cores para quem não escolheu cor própria).
+- **Loja de referência/demo dentro do sistema**: na mesma aba, o
+  botão "Criar loja de referência" cria (uma vez, sem duplicar)
+  `/referencia-roupa` e `/referencia-cardapio`, com produtos de
+  exemplo rotulados **DEMO** e aviso de demonstração, para mostrar a
+  clientes. Não ocupa vaga dos 30, não tem dono nem login utilizável
+  e aparece marcada como demonstrativa na lista do admin — nunca
+  mistura com loja real.
+- API: `GET /api/template/<nicho>` (público),
+  `GET|PUT /api/admin/template/<nicho>`,
+  `GET|POST /api/admin/lojas-referencia`. A loja pública
+  (`GET /api/lojas-dinamicas/<slug>` e `GET /api/vitrine/<slug>`)
+  devolve `template`, `secoes_ativas`, `demonstrativa` e os campos
+  pessoais. Backend em `backend/template_loja.py`, testes em
+  `backend/test_template.py`.
 
 ## Limites honestos
 
