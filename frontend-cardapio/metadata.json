@@ -1,0 +1,6 @@
+{
+  "name": "SABOR DEMO — Cardápio Digital",
+  "description": "Cardápio digital demonstrativo mobile-first para restaurante e lanchonete, com carrossel de pratos, adicionais, carrinho e envio de pedido via WhatsApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
