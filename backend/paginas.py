@@ -85,7 +85,9 @@ def register_paginas(app, get_db):
         body = request.get_json(silent=True) or {}
         usuario = str(body.get("usuario", "")).strip()
         senha = str(body.get("senha", ""))
-        connection_string = str(body.get("connection_string", "")).strip()
+        connection_string = database.normalizar_connection_string(
+            str(body.get("connection_string", "")),
+            str(body.get("banco_token", "")))
         if len(usuario) < 3 or len(usuario) > 40:
             return jsonify(erro="usuário deve ter de 3 a 40 caracteres"), 400
         if len(senha) < 8:
@@ -97,8 +99,8 @@ def register_paginas(app, get_db):
                 nuvem = database.connect_cloud(connection_string)
             except Exception:
                 return jsonify(
-                    erro="não consegui conectar no SQLite Cloud com essa "
-                         "connection string; confira e tente de novo"), 400
+                    erro="não consegui conectar no banco com esses dados; "
+                         "confira a URL e o token e tente de novo"), 400
             try:
                 cfg.garantir_tabela_config(nuvem)
                 if cfg.setup_concluido(nuvem):
@@ -110,7 +112,7 @@ def register_paginas(app, get_db):
                     return jsonify(
                         ok=True, reconectado=True,
                         mensagem="Banco reconectado: a configuração que já "
-                                 "existia no SQLite Cloud foi mantida. "
+                                 "existia no banco na nuvem foi mantida. "
                                  "Entre no /admin com seu usuário e senha.")
                 segredos = cfg.instalar_admin(nuvem, usuario, senha)
             finally:
@@ -147,12 +149,20 @@ def register_paginas(app, get_db):
           <label for="senha">Senha do administrador</label>
           <input id="senha" type="password" autocomplete="new-password"
                  placeholder="Pelo menos 8 caracteres">
-          <label for="cs">Connection string do SQLite Cloud (opcional)</label>
+          <label for="cs">Banco na nuvem — Turso ou SQLite Cloud (opcional)</label>
           <input id="cs" autocomplete="off"
-                 placeholder="sqlitecloud://... (deixe vazio p/ banco local)">
-          <small>Com o SQLite Cloud, lojas, vendas e configurações ficam
-          salvas fora do Render e sobrevivem a redeploy. Vazio = banco
-          local (no Render gratuito ele pode zerar ao redeployar).</small>
+                 placeholder="libsql://seu-banco.turso.io">
+          <label for="banco-token">Token do Turso (só se usar Turso)</label>
+          <input id="banco-token" type="password" autocomplete="off"
+                 placeholder="Cole o token do banco aqui">
+          <small>Recomendado: <strong>Turso</strong> (grátis). Cole a URL
+          do banco no campo acima e o token no campo do token — ou tudo
+          junto: <code>libsql://seu-banco.turso.io?authToken=SEU_TOKEN</code>.
+          Também aceita connection string do SQLite Cloud
+          (<code>sqlitecloud://...</code>). Com banco na nuvem, lojas,
+          vendas e configurações sobrevivem a redeploy. Vazio = banco
+          local (no Render gratuito ele pode zerar ao redeployar).
+          Cole URL e token só aqui, nunca no chat.</small>
           <button id="salvar">Salvar e entrar no sistema</button>
           <div class="erro" id="erro"></div>
           <div class="ok" id="ok"></div>
@@ -170,7 +180,8 @@ def register_paginas(app, get_db):
           const r=await fetch('/api/setup',{method:'POST',
             headers:{'Content-Type':'application/json'},
             body:JSON.stringify({usuario:$('usuario').value,
-              senha:$('senha').value,connection_string:$('cs').value})});
+              senha:$('senha').value,connection_string:$('cs').value,
+              banco_token:$('banco-token').value})});
           const d=await r.json();$('salvar').disabled=false;
           if(!r.ok){$('erro').textContent=d.erro||'Erro ao salvar';
             $('erro').style.display='block';return;}
@@ -343,9 +354,17 @@ def register_paginas(app, get_db):
           <div class="card">
             <h2>Banco de dados</h2>
             <p id="banco-info"></p>
-            <label for="cs">Connection string do SQLite Cloud</label>
+            <label for="cs">Banco na nuvem — Turso ou SQLite Cloud</label>
             <input id="cs" autocomplete="off"
-                   placeholder="Cole para conectar/trocar o banco">
+                   placeholder="libsql://seu-banco.turso.io">
+            <label for="banco-token">Token do Turso (só se usar Turso)</label>
+            <input id="banco-token" type="password" autocomplete="off"
+                   placeholder="Cole o token do banco aqui">
+            <small>Aceita Turso (<code>libsql://seu-banco.turso.io</code>
+            + token no campo acima, ou tudo junto com
+            <code>?authToken=SEU_TOKEN</code>) e SQLite Cloud
+            (<code>sqlitecloud://...</code>). Cole só aqui, nunca no
+            chat.</small>
             <button id="salvar-cs">Salvar connection string</button>
             <small>Trocar o banco não copia os dados atuais para o novo;
             use num sistema ainda sem lojas ou já com os dados lá.</small>
@@ -374,8 +393,9 @@ def register_paginas(app, get_db):
           $('login-card').style.display='none';$('painel').style.display='block';
           $('webhook-url').value=d.webhook_url;
           $('webhook-token').value=d.webhook_token||'(defina na Kiwify e no sistema)';
-          $('banco-info').textContent='Banco atual: '+(d.banco==='sqlite-cloud'
-            ?'SQLite Cloud (durável)':'local'+(d.connection_string_definida?'':' — sem connection string'));
+          $('banco-info').textContent='Banco atual: '+(d.banco==='turso'
+            ?'Turso (durável)':d.banco==='sqlite-cloud'
+            ?'SQLite Cloud (durável)':'local'+(d.connection_string_definida?'':' — sem banco na nuvem'));
           return true;
         }
         $('entrar').onclick=async()=>{
@@ -403,7 +423,8 @@ def register_paginas(app, get_db):
         };
         $('salvar-cs').onclick=async()=>{
           const r=await fetch('/api/admin/configuracoes',{method:'PUT',
-            headers:auth(),body:JSON.stringify({connection_string:$('cs').value})});
+            headers:auth(),body:JSON.stringify({connection_string:$('cs').value,
+            banco_token:$('banco-token').value})});
           const d=await r.json();
           mostrarOk(r.ok?'Connection string salva. Recarregue a página.':(d.erro||'Erro'));
         };

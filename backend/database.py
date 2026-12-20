@@ -9,11 +9,18 @@ do banco local de partida (bootstrap) — nenhuma env é obrigatória.
 A env SQLITE_CLOUD_CONNECTION_STRING continua aceita como alternativa
 (compatibilidade/testes) e tem prioridade quando definida.
 
-- Com connection string (setup ou env), conecta no SQLite Cloud com o
-  driver oficial `sqlitecloud` (pip); toda a configuração e os dados
-  vivem lá. Se o disco local zerar num redeploy, basta repetir o
-  /setup informando a mesma connection string: o sistema reconhece a
-  configuração existente no cloud e reconecta sem apagar nada.
+Banco durável aceito (João aprovou o alternativo em 2026-12-20, porque
+o SQLite Cloud bloqueou projetos novos):
+- Turso/libSQL (recomendado agora): `libsql://<host>.turso.io` com
+  token — colado junto (`libsql://...?authToken=<token>`) ou no campo
+  de token separado da tela. Cliente oficial `libsql` (pip), conexão
+  remota direta, sem arquivo local.
+- SQLite Cloud: `sqlitecloud://...`, driver oficial `sqlitecloud`.
+
+- Com connection string (setup ou env), toda a configuração e os dados
+  vivem no banco na nuvem. Se o disco local zerar num redeploy, basta
+  repetir o /setup informando a mesma connection string: o sistema
+  reconhece a configuração existente e reconecta sem apagar nada.
 - Sem connection string, SQLite local em DATABASE_PATH — no Render
   free o disco é efêmero e pode zerar em redeploy.
 
@@ -41,6 +48,7 @@ em runtime é claro e não expõe a connection string.
 """
 import os
 import sqlite3
+from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
 ENV_CONNECTION_STRING = "SQLITE_CLOUD_CONNECTION_STRING"
 
@@ -48,7 +56,7 @@ CAMINHO_PADRAO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fidel
 
 
 def caminho_bootstrap(database_path=None):
-    """Banco local de partida: guarda só o ponteiro p/ o SQLite Cloud."""
+    """Banco local de partida: guarda só o ponteiro p/ o banco na nuvem."""
     return (
         database_path
         or os.environ.get("DATABASE_PATH", "").strip()
@@ -96,6 +104,55 @@ def salvar_pointer_cloud(connection_string, database_path=None):
         conn.close()
 
 
+def detectar_backend(connection_string):
+    """'turso', 'sqlite-cloud' ou None (vazio), pelo formato colado."""
+    cs = (connection_string or "").strip()
+    if not cs:
+        return None
+    baixo = cs.lower()
+    if baixo.startswith("libsql://"):
+        return "turso"
+    partes = urlsplit(cs)
+    if partes.scheme in ("https", "http") and (
+            partes.hostname or "").endswith(".turso.io"):
+        return "turso"
+    return "sqlite-cloud"
+
+
+def normalizar_connection_string(connection_string, token=""):
+    """Junta URL do Turso + token separado num valor só p/ guardar.
+
+    Aceita: libsql://host?authToken=... (pronto), libsql://host com o
+    token no campo separado, e a connection string do SQLite Cloud
+    (devolvida como veio). O token nunca é logado.
+    """
+    cs = (connection_string or "").strip()
+    token = (token or "").strip()
+    if not cs or not token or detectar_backend(cs) != "turso":
+        return cs
+    if "authtoken=" in cs.lower():
+        return cs
+    separador = "&" if "?" in cs else "?"
+    return f"{cs}{separador}authToken={quote(token, safe='')}"
+
+
+def _parse_turso(connection_string):
+    """(url_sem_token, token) de uma connection string do Turso."""
+    partes = urlsplit(connection_string.strip())
+    token = ""
+    resto = []
+    for chave, valor in parse_qsl(partes.query, keep_blank_values=True):
+        if chave.lower() == "authtoken":
+            token = valor
+        else:
+            resto.append((chave, valor))
+    query = "&".join(f"{k}={quote(v, safe='')}" for k, v in resto)
+    url = urlunsplit((partes.scheme, partes.netloc, partes.path,
+                      query, ""))
+    return url, token
+
+
+
 def _connection_string(database_path=None):
     # Env (compatibilidade) tem prioridade; senão, o que o /setup guardou.
     env = os.environ.get(ENV_CONNECTION_STRING, "").strip()
@@ -106,18 +163,19 @@ def _connection_string(database_path=None):
 
 def backend_name():
     """Nome seguro do backend para o health — sem nenhum dado da env."""
-    return "sqlite-cloud" if _connection_string() else "sqlite3-local"
+    return detectar_backend(_connection_string()) or "sqlite3-local"
 
 
 def identity(database_path=None):
     """Chave de inicialização das tabelas (selfservice).
 
-    No cloud é sempre "sqlite-cloud" (o caminho local não importa);
-    no fallback é o caminho do arquivo, para cada banco de teste
-    inicializar as próprias tabelas.
+    Na nuvem é o nome do backend ("turso"/"sqlite-cloud"; o caminho
+    local não importa); no fallback é o caminho do arquivo, para cada
+    banco de teste inicializar as próprias tabelas.
     """
-    if _connection_string(database_path):
-        return "sqlite-cloud"
+    backend = detectar_backend(_connection_string(database_path))
+    if backend:
+        return backend
     return database_path or CAMINHO_PADRAO
 
 
@@ -134,10 +192,44 @@ def _carregar_driver():
     return sqlitecloud
 
 
+def _carregar_libsql():
+    try:
+        import libsql
+    except ImportError as exc:
+        raise RuntimeError(
+            "A URL do Turso (libsql://) foi informada, mas o cliente "
+            "oficial 'libsql' não está instalado. Instale as "
+            "dependências (pip install -r requirements.txt) e faça o "
+            "redeploy. O token não foi exposto neste erro."
+        ) from exc
+    return libsql
+
+
 def connect_cloud(connection_string):
-    """Conexão explícita no SQLite Cloud (teste do /setup)."""
-    driver = _carregar_driver()
-    return _CloudConnection(driver.connect(connection_string.strip()), driver)
+    """Conexão explícita no banco na nuvem (teste do /setup).
+
+    Turso: cliente oficial libsql, remoto direto (URL + auth_token).
+    SQLite Cloud: driver oficial sqlitecloud. Nos dois casos executa
+    um SELECT 1 para a tela de setup só aceitar conexão de verdade.
+    """
+    cs = connection_string.strip()
+    if detectar_backend(cs) == "turso":
+        libsql = _carregar_libsql()
+        url, token = _parse_turso(cs)
+        conn = _CloudConnection(
+            libsql.connect(url, auth_token=token), libsql)
+    else:
+        driver = _carregar_driver()
+        conn = _CloudConnection(driver.connect(cs), driver)
+    try:
+        conn.execute("SELECT 1").fetchone()
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        raise
+    return conn
 
 
 def connect_local(database_path=None):
@@ -209,6 +301,12 @@ class _CloudCursor:
             return funcao(*args)
         except Exception as exc:
             if self._integrity_error and isinstance(exc, self._integrity_error):
+                raise sqlite3.IntegrityError(str(exc)) from exc
+            # O cliente libsql levanta ValueError p/ violação de
+            # constraint; traduz pela mensagem p/ sqlite3.IntegrityError.
+            mensagem = str(exc).lower()
+            if "constraint failed" in mensagem or (
+                    "constraint" in mensagem and "unique" in mensagem):
                 raise sqlite3.IntegrityError(str(exc)) from exc
             raise
 

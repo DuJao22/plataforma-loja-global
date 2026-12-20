@@ -5,16 +5,17 @@ compilados (`/admin`, `/ativar/<token>`, `/painel`, `/<slug>`,
 `/<slug>/cartao`). Deploy oficial: `render.yaml` da raiz do repo.
 - Rodar local: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python app.py` (porta 5000), depois abra `/setup`.
 - **Nenhuma env obrigatória.** Primeiro acesso em `/setup`: usuário +
-  senha do administrador e, opcional, connection string do SQLite
-  Cloud. Configuração e segredos internos (gerados pelo sistema)
+  senha do administrador e, opcional, o banco na nuvem: URL + token
+  do Turso (recomendado) ou connection string do SQLite Cloud. Configuração e segredos internos (gerados pelo sistema)
   vivem na tabela `config` (`config_sistema.py`); páginas em
   `paginas.py`. Envs antigas seguem aceitas só por compatibilidade.
 - PIN de cada loja: aleatório (6 dígitos), gerado na criação, no
   banco; visível no admin e no painel do lojista, regenerável pelo
   admin. `LOJA_PIN`/`1234` vale só para as lojas demo estáticas.
-- Banco: SQLite Cloud se a connection string for informada no
-  `/setup` (configuração mora lá; disco local guarda só o ponteiro);
-  sem ela, SQLite local efêmero (pode zerar em redeploy no Render).
+- Banco: Turso (`libsql://...` + token, cliente oficial `libsql`) ou
+  SQLite Cloud, se informado no `/setup` (configuração mora lá; disco
+  local guarda só o ponteiro); sem isso, SQLite local efêmero (pode
+  zerar em redeploy no Render).
 - Google Wallet: aguardando conta de emissor. Apple Wallet: requer Apple Developer.
 
 ## Google Wallet (passe nativo)
@@ -59,11 +60,10 @@ e libera a vaga. Pix/boleto gerado só registra, não libera nada.
   (a lista de produtos enviada substitui a atual, validada)
 
 ### Variáveis de ambiente
-- `SQLITE_CLOUD_CONNECTION_STRING` — connection string do banco durável no
-  SQLite Cloud (fora do Render). Declarada no `render.yaml` com
-  `sync: false`: o valor é colado pelo próprio João no painel do Render,
-  nunca no repo/chat. Definida = banco no SQLite Cloud; ausente = SQLite
-  local efêmero de dev/transição. Ver "Banco no SQLite Cloud".
+- `SQLITE_CLOUD_CONNECTION_STRING` — alternativa ao `/setup`: URL+token
+  do Turso (`libsql://...?authToken=...`) ou connection string do
+  SQLite Cloud. Valor colado pelo próprio João, nunca no repo/chat.
+  Ausente e sem `/setup` = SQLite local efêmero. Ver "Banco na nuvem".
 - `KIWIFY_WEBHOOK_TOKEN` — legado/opcional: sem ela vale o token gerado
   pelo sistema no `/setup` (exibido em `/admin/configuracoes` para
   colar na Kiwify). Assinatura errada = 401; sem setup = 503.
@@ -186,46 +186,50 @@ Erros seguem o padrão da API: `{"erro": "...", "campo": "..."?}` com
 400 validação, 401 sem sessão/credencial, 404 não encontrado,
 409 conflito de estado, 429 rate limit, 503 admin não configurado.
 
-## Banco no SQLite Cloud
+## Banco na nuvem: Turso (recomendado) ou SQLite Cloud
 
-Decisão de João: a página/serviço fica hospedado no **Render** e o banco
-durável fica **fora do Render, no SQLite Cloud** (o disco do Render free é
-efêmero e zeraria pedidos, tokens e lojas em redeploy). A camada em
-`database.py` seleciona o backend pela env: com
-`SQLITE_CLOUD_CONNECTION_STRING` definida, conecta no SQLite Cloud com o
-driver oficial `sqlitecloud`; **sem a env, o serviço roda em SQLite local
-efêmero (`DATABASE_PATH`) — só dev/transição**, sem durabilidade.
+O banco durável fica **fora do Render** (o disco do Render free é
+efêmero e zeraria pedidos, tokens e lojas em redeploy). João aprovou
+o Turso em 2026-12-20 porque o SQLite Cloud bloqueou a criação de
+projetos novos. A camada em `database.py` detecta o formato colado
+no `/setup` (ou em `/admin/configuracoes`, ou na env legada):
 
-> Histórico da conta: na conta do João, a criação de projetos no SQLite
-> Cloud estava desativada e ele decidiu esperar a liberação. Não assuma
-> que já liberou: o passo 1 abaixo só funciona quando a conta liberar.
+- `libsql://...turso.io` + token → Turso, cliente oficial `libsql`
+  (pip), conexão remota direta sem arquivo local. Aceita tudo junto
+  (`libsql://...?authToken=<token>`) ou URL e token em campos
+  separados da tela; o sistema junta e guarda só o ponteiro no disco
+  local. Violação de constraint do libsql (ValueError) é traduzida
+  para `sqlite3.IntegrityError`.
+- `sqlitecloud://...` → SQLite Cloud, driver oficial `sqlitecloud`.
+- Vazio → SQLite local efêmero (`DATABASE_PATH`), só dev/transição.
 
-Passo exato para o João ligar o banco durável:
+A tela testa a conexão (`SELECT 1`) antes de aceitar; URL/token
+nunca são logados, devolvidos em resposta nem expostos no health
+(que só diz `"turso"`, `"sqlite-cloud"` ou `"sqlite3-local"`).
 
-1. Quando a conta liberar, entrar no **SQLite Cloud** e criar o
-   projeto/banco deste serviço.
-2. No painel do SQLite Cloud, copiar a **connection string** do banco.
-3. Colar **ele mesmo** (nunca pelo chat, nunca no repo) no Render:
-   serviço `layon-fidelidade-api` -> **Environment** ->
-   `SQLITE_CLOUD_CONNECTION_STRING` -> colar o valor -> salvar. No
-   `render.yaml` ela está declarada com `sync: false` justamente para o
-   valor viver só no painel (idem `KIWIFY_WEBHOOK_TOKEN` e
-   `PAINEL_SECRET`).
-4. Fazer o **redeploy** do serviço no Render.
-5. Conferir `GET /api/health`: deve responder `"banco": "sqlite-cloud"`.
-   Se responder `"banco": "sqlite3-local"`, a env não chegou ao serviço
-   (nome errado ou redeploy pendente) e ele segue no banco efêmero. O
-   health nunca expõe a connection string nem o host — só o nome do
-   backend.
+Passo exato para o João ligar o Turso (grátis, uma vez):
+
+1. Entrar em https://turso.tech e criar a conta grátis (GitHub ou
+   Google; ele mesmo digita login/senha lá).
+2. No painel, **Create Database** → nome `plataforma-loja-global` →
+   região mais perto → criar.
+3. No menu do banco: **Copy URL**
+   (`libsql://plataforma-loja-global-....turso.io`) e **Create
+   Token** (escrita/leitura, sem expiração; aparece uma vez só).
+4. Colar URL e token **só no `/setup`** do sistema (campos "Banco na
+   nuvem" e "Token do Turso"), junto com usuário/senha do admin — ou
+   em `/admin/configuracoes` se já estiver configurado. Nunca no
+   chat, nunca no repo.
+5. Conferir `GET /api/health` respondendo `"banco": "turso"`.
 
 As tabelas são criadas com `CREATE TABLE IF NOT EXISTS` na primeira
-conexão, então o banco novo no SQLite Cloud sobe vazio e se inicializa
-sozinho. Dados que estiverem só no SQLite local efêmero **não** migram
-automaticamente: ligar o SQLite Cloud antes de ter cliente pagante
-evita perda.
+conexão. Dados só no SQLite local efêmero **não** migram
+automaticamente: ligar o Turso antes de ter cliente pagante. Se o
+disco local zerar num redeploy, repetir o `/setup` com a mesma URL +
+token reconecta sem apagar nada.
 
 ### Testes
-`python -m unittest test_selfservice test_admin_master -v` — Flask
+`python -m unittest test_sistema test_turso test_selfservice test_admin_master -v` — Flask
 test_client + SQLite temporário + envs de teste; cobre assinatura,
 idempotência, Pix sem liberação, token (status/reuso/expiração), cadastro
 roupa e hamburgueria, slug, loja pública, login/edição,
@@ -239,11 +243,10 @@ compra manual por e-mail com motivo, liberar vaga sem motivo recusado e
 auditoria).
 
 ### Limites honestos do gratuito
-- **Sem a connection string, o banco é efêmero:** no fallback local do
-  Render free, redeploy pode zerar pedidos, tokens e lojas. O caminho
-  durável decidido é o SQLite Cloud (seção acima) — ligar antes de ter
-  cliente pagante; enquanto a conta não liberar a criação de projetos,
-  tratar todo dado local como descartável.
+- **Sem banco na nuvem, o banco é efêmero:** no fallback local do
+  Render free, redeploy pode zerar pedidos, tokens e lojas. Ligar o
+  Turso (seção acima) antes de ter cliente pagante; até lá, tratar
+  todo dado local como descartável.
 - **E-mail ainda não é enviado de verdade:** o link de ativação é gravado em
   `outbox_emails` (com os links `/ativar/<token>` dos dois domínios) para o
   provedor transacional futuro. Até lá, entregar o link pela página de

@@ -3,7 +3,8 @@ Configuração do sistema único — Layon Dev (pedido de João, 2026-12-20).
 
 Um sistema só, sem um monte de chaves: no primeiro acesso (/setup) o
 João define apenas usuário administrador, senha do administrador e,
-se quiser, a connection string do SQLite Cloud. Tudo fica na tabela
+se quiser, a connection string do banco na nuvem (Turso/libSQL
+ou SQLite Cloud). Tudo fica na tabela
 `config` do próprio banco (senha só como hash werkzeug).
 
 Os segredos internos (assinatura dos tokens de sessão, token do
@@ -37,6 +38,7 @@ K_SEGREDO_PAINEL = "segredo_painel"
 K_SEGREDO_CRIPTO = "segredo_cripto"
 K_WEBHOOK_TOKEN = "webhook_token"
 K_CHECKOUT_URL = "checkout_url"
+# Valor histórico da chave mantido: guarda Turso ou SQLite Cloud.
 K_CONNECTION_STRING = "sqlite_cloud_connection_string"
 
 
@@ -55,7 +57,7 @@ def garantir_tabela_config(conn):
 
 
 def garantir_coluna(conn, tabela, coluna, tipo="TEXT"):
-    """ALTER TABLE idempotente (migração leve, local e SQLite Cloud)."""
+    """ALTER TABLE idempotente (migração leve, local e nuvem)."""
     try:
         colunas = [r[1] for r in conn.execute(f"PRAGMA table_info({tabela})")]
     except Exception:

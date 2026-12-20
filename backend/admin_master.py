@@ -1075,19 +1075,21 @@ def register_admin_master(app, get_db, database_identity):
             raise
         if body.get("connection_string") is not None and str(
                 body.get("connection_string")).strip():
-            cs = str(body["connection_string"]).strip()
+            cs = database.normalizar_connection_string(
+                str(body["connection_string"]),
+                str(body.get("banco_token", "")))
             try:
                 nuvem = database.connect_cloud(cs)
                 cfg.garantir_tabela_config(nuvem)
                 nuvem.close()
             except Exception:
                 return _erro(
-                    "não consegui conectar no SQLite Cloud com essa "
-                    "connection string", 400, "connection_string")
+                    "não consegui conectar no banco com esses dados; "
+                    "confira a URL e o token", 400, "connection_string")
             import os as _os
             database.salvar_pointer_cloud(
                 cs, _os.environ.get("DATABASE_PATH") or None)
-            resposta["banco"] = "sqlite-cloud"
+            resposta["banco"] = database.detectar_backend(cs)
             resposta["aviso_banco"] = (
                 "Connection string salva. Os dados atuais não são "
                 "copiados automaticamente para o novo banco.")
