@@ -58,6 +58,7 @@ class AdminMasterTest(unittest.TestCase):
         # Restaura a config admin padrão a cada teste.
         os.environ["ADMIN_MASTER_PASSWORD_HASH"] = HASH_ADMIN
         os.environ["ADMIN_MASTER_SECRET"] = "segredo-admin-de-teste-com-mais-de-32-bytes"
+        os.environ["PAINEL_SECRET"] = "segredo-painel-de-teste-com-mais-de-32-bytes"
         os.environ.pop("ADMIN_MASTER_TOKEN", None)
         os.environ.pop("ADMIN_MASTER_USERNAME", None)
         os.environ.pop("ADMIN_MASTER_PASSWORD", None)
@@ -186,13 +187,16 @@ class AdminMasterTest(unittest.TestCase):
             self.login_admin(senha="senha-texto-de-teste").status_code, 401)
 
     def test_sem_env_admin_503_honesto(self):
+        # Sistema único: sem setup e sem envs antigas, o admin responde
+        # 503 pedindo o primeiro acesso em /setup (sem lista de chaves).
         os.environ.pop("ADMIN_MASTER_PASSWORD_HASH")
         os.environ.pop("ADMIN_MASTER_TOKEN", None)
         os.environ.pop("ADMIN_MASTER_PASSWORD", None)
+        os.environ.pop("ADMIN_MASTER_SECRET", None)
+        os.environ.pop("PAINEL_SECRET", None)
         resp = self.login_admin()
         self.assertEqual(resp.status_code, 503)
-        self.assertIn("ADMIN_MASTER_PASSWORD", str(resp.get_json()["faltando"]))
-        self.assertIn("ADMIN_MASTER_PASSWORD_HASH", str(resp.get_json()["faltando"]))
+        self.assertIn("/setup", resp.get_json()["erro"])
         # Sem config, nem com Bearer qualquer os endpoints abrem.
         resp = self.client.get(
             "/api/admin/resumo", headers={"Authorization": "Bearer qualquer"})
