@@ -8,7 +8,7 @@
  * importar tema/tokens do app aqui — cores explícitas (dark
  * violeta/laranja) para o arquivo ser byte a byte igual nos dois.
  *
- * Segurança: login por senha (POST /api/admin/login); o JWT fica só
+ * Segurança: login por usuário + senha (POST /api/admin/login); o JWT fica só
  * em sessionStorage (some ao fechar a aba), nunca em localStorage.
  * Nenhum número é inventado: sem conexão/erro, a tela mostra o
  * estado honesto e oferece tentar de novo.
@@ -34,6 +34,7 @@ import {
   ShieldCheck,
   Store,
   Ticket,
+  User,
   Wrench,
   X,
 } from 'lucide-react';
@@ -371,7 +372,7 @@ export function AdminMaster() {
 
   const tratarErro = useCallback((e: unknown) => {
     if (e instanceof ErroAdmin && e.status === 401) {
-      encerrarSessao('Sua sessão admin expirou ou foi encerrada. Entre de novo com a senha.');
+      encerrarSessao('Sua sessão admin expirou ou foi encerrada. Entre de novo com usuário e senha.');
       return;
     }
     setErro(e instanceof Error ? e.message : 'Algo deu errado. Tente de novo.');
@@ -935,6 +936,8 @@ export function AdminMaster() {
 // login
 // ---------------------------------------------------------------------------
 function TelaLogin({ aviso, onEntrar }: { aviso: string | null; onEntrar: (token: string) => void }) {
+  // Usuário padrão do backend (ADMIN_MASTER_USERNAME); editável na tela.
+  const [usuario, setUsuario] = useState('DuJao22');
   const [senha, setSenha] = useState('');
   const [mostrar, setMostrar] = useState(false);
   const [ocupado, setOcupado] = useState(false);
@@ -943,14 +946,14 @@ function TelaLogin({ aviso, onEntrar }: { aviso: string | null; onEntrar: (token
 
   const entrar = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!senha || ocupado) return;
+    if (!usuario.trim() || !senha || ocupado) return;
     setOcupado(true);
     setErro(null);
     setFaltando(null);
     try {
       const dados = await apiAdmin(null, '/api/admin/login', {
         method: 'POST',
-        body: JSON.stringify({ senha }),
+        body: JSON.stringify({ usuario: usuario.trim(), senha }),
       });
       if (!dados.token) throw new ErroAdmin('O servidor não devolveu a sessão. Tente de novo.', 0);
       setSenha('');
@@ -960,7 +963,7 @@ function TelaLogin({ aviso, onEntrar }: { aviso: string | null; onEntrar: (token
         setErro('O Admin Master ainda não está configurado no servidor. Configure as variáveis de ambiente no Render e tente de novo.');
         setFaltando(err.faltando ?? null);
       } else if (err instanceof ErroAdmin && err.status === 401) {
-        setErro('Senha incorreta. Confira e tente de novo.');
+        setErro('Usuário ou senha incorretos. Confira e tente de novo.');
       } else {
         setErro(err instanceof Error ? err.message : 'Algo deu errado. Tente de novo.');
       }
@@ -977,12 +980,28 @@ function TelaLogin({ aviso, onEntrar }: { aviso: string | null; onEntrar: (token
         </p>
         <h1 className="mt-2 text-[28px] font-black leading-none">Admin Master</h1>
         <p className="mt-2 text-[14px] leading-[1.55] text-[#b7abd6]">
-          Painel geral das lojas da plataforma. Entre com a senha de administrador.
+          Painel geral das lojas da plataforma. Entre com seu usuário e senha de administrador.
         </p>
         {aviso && (
           <p role="status" className="mt-4 rounded-xl border border-[#9a3412] bg-[#241108] px-3 py-2.5 text-[13px] leading-[1.5] text-[#fed7aa]">{aviso}</p>
         )}
-        <label className="mt-5 block text-[13px] font-bold" htmlFor="admin-senha">Senha de administrador</label>
+        <label className="mt-5 block text-[13px] font-bold" htmlFor="admin-usuario">Usuário</label>
+        <div className="relative mt-1.5">
+          <User className="pointer-events-none absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-[#8d82ad]" aria-hidden="true" />
+          <input
+            id="admin-usuario"
+            type="text"
+            value={usuario}
+            onChange={(e) => setUsuario(e.target.value)}
+            autoComplete="username"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder="Seu usuário"
+            className={`${classeInput} pl-11`}
+          />
+        </div>
+        <label className="mt-4 block text-[13px] font-bold" htmlFor="admin-senha">Senha de administrador</label>
         <div className="relative mt-1.5">
           <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-[#8d82ad]" aria-hidden="true" />
           <input
@@ -1011,7 +1030,7 @@ function TelaLogin({ aviso, onEntrar }: { aviso: string | null; onEntrar: (token
             )}
           </div>
         )}
-        <button type="submit" disabled={!senha || ocupado} className={`${classeBotaoPrimario} mt-5 w-full`}>
+        <button type="submit" disabled={!usuario.trim() || !senha || ocupado} className={`${classeBotaoPrimario} mt-5 w-full`}>
           <Lock className="h-5 w-5" aria-hidden="true" /> {ocupado ? 'Entrando…' : 'Entrar'}
         </button>
         <p className="mt-4 text-center text-[12px] leading-[1.5] text-[#8d82ad]">
