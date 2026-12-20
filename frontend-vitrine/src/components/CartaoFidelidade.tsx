@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, BadgeCheck, Gift, Smartphone, Stamp, Wallet } from 'lucide-react';
 
-// Trocar pela URL do Render no deploy (ex.: https://layon-fidelidade-api.onrender.com)
+// Sistema único: API na mesma origem (VITE_FIDELIDADE_API só p/ deploy separado)
 const FIDELIDADE_API =
-  (import.meta as any).env?.VITE_FIDELIDADE_API ?? 'https://layon-fidelidade-api.onrender.com';
+  (import.meta as any).env?.VITE_FIDELIDADE_API ?? '';
 
 interface Cartao {
   codigo: string;

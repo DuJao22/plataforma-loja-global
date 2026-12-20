@@ -41,7 +41,7 @@ import {
 
 /** Mesmo padrão dos apps (SelfService.tsx): env ou backend no Render. */
 const FIDELIDADE_API: string =
-  (import.meta as any).env?.VITE_FIDELIDADE_API ?? 'https://layon-fidelidade-api.onrender.com';
+  (import.meta as any).env?.VITE_FIDELIDADE_API ?? '';
 
 const CHAVE_TOKEN = 'layon-admin-master-token';
 
