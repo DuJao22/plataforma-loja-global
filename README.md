@@ -3,21 +3,33 @@
 Um aplicativo Python só, com tudo dentro: página de venda com
 checkout, liberação automática do cadastro após o pagamento, lojas
 de roupas e hamburguerias, cartão fidelidade, painel do lojista e
-painel do administrador. **Sem um monte de chaves e sem variáveis de
-ambiente obrigatórias.**
+painel do administrador. **Sem um monte de chaves: a configuração
+do administrador geral são só 4 variáveis de ambiente no Render**
+(`ADMIN_USUARIO`, `ADMIN_SENHA`, `TURSO_URL`, `TURSO_TOKEN`) e o
+sistema sobe configurado sozinho após qualquer redeploy, sem
+`/setup`. Cada dono de loja tem seu container isolado: produtos,
+pedidos, clientes, financeiro e painel de uma loja nunca aparecem
+para outra.
 
 ## Como o João usa (primeiro acesso → pronto)
 
 1. **Publique um serviço só no Render** a partir deste repositório
    (o `render.yaml` da raiz já descreve tudo: instala o Python,
    compila os dois frontends e sobe o Flask servindo tudo).
-2. **Abra `/setup`** no endereço do serviço. Só três coisas:
-   usuário administrador, senha do administrador e — se quiser — o
-   banco na nuvem: URL + token do **Turso** (recomendado, grátis) ou
-   connection string do SQLite Cloud (vazio = banco local). Passo a
-   passo do Turso na seção "Banco grátis no Turso" abaixo.
-   Salvar e pronto: o `/setup` fecha e os segredos internos são
-   gerados pelo próprio sistema e guardados no banco.
+2. **Cadastre as 4 variáveis do admin geral no Render** (serviço
+   `plataforma-loja-global` → **Environment** → **Add Environment
+   Variable**, uma por vez, depois **Save, rebuild, and deploy**):
+   - `ADMIN_USUARIO` — login do administrador geral (ex.: `DuJao22`)
+   - `ADMIN_SENHA` — senha do administrador geral
+   - `TURSO_URL` — link do banco (`libsql://seu-banco.turso.io`)
+   - `TURSO_TOKEN` — token do banco Turso
+
+   Pronto: o sistema sobe configurado sozinho, **sem `/setup`**, e
+   todo redeploy reconecta no mesmo banco sem apagar nada. Os
+   segredos internos são gerados pelo próprio sistema e guardados
+   no banco na nuvem. (Sem as variáveis, o `/setup` continua
+   funcionando como alternativa manual — mas o ponteiro salvo só
+   nele fica no disco do Render, que um redeploy pode zerar.)
 3. **Única cola externa:** na tela que aparece (e depois em
    `/admin/configuracoes`, com botão copiar), pegue a URL e o token
    do webhook e cadastre na Kiwify, no produto. É isso que faz o
@@ -36,11 +48,11 @@ ambiente obrigatórias.**
    auditoria) e `/admin/configuracoes` (token do webhook, trocar
    senha/usuário, connection string do banco).
 
-Se o Render redeployar e zerar o disco local, basta abrir `/setup`
-de novo e informar a mesma URL + token do Turso (ou a mesma
-connection string do SQLite Cloud): o sistema reconhece a
-configuração que já existe lá e reconecta sem apagar nada (a senha
-continua a mesma).
+Se o Render redeployar e zerar o disco local, com as 4 variáveis
+cadastradas nada se perde: o sistema reconecta no Turso e o admin
+geral continua o mesmo. Sem as variáveis, basta abrir `/setup` de
+novo e informar a mesma URL + token do Turso: o sistema reconhece
+a configuração que já existe lá e reconecta sem apagar nada.
 
 ## Oferta
 
@@ -71,21 +83,19 @@ faz só isto, uma vez:
 4. No mesmo menu, clicar em **Create Token** (token com permissão de
    escrita/leitura, sem expiração) e copiar o token — ele aparece uma
    vez só.
-5. Abrir o **`/setup`** do sistema e colar: a URL no campo
-   "Banco na nuvem" e o token no campo "Token do Turso", junto com
-   usuário e senha do administrador. Salvar.
-   - Se o sistema já estiver configurado no banco local, colar os
-     mesmos dois valores em **`/admin/configuracoes` → Banco de
-     dados** (trocar de banco não copia os dados atuais; fazer antes
-     de ter cliente pagante).
-6. Conferir `GET /api/health`: deve responder `"banco": "turso"`.
+5. No **Render** (serviço `plataforma-loja-global` →
+   **Environment**), cadastrar as **4 variáveis do admin geral**:
+   `ADMIN_USUARIO`, `ADMIN_SENHA`, `TURSO_URL` (a URL copiada) e
+   `TURSO_TOKEN` (o token copiado). Clicar em **Save, rebuild, and
+   deploy**.
+6. Conferir `GET /api/health`: deve responder `"banco": "turso"` e
+   `"configurado": true` — sem precisar abrir o `/setup`.
 
-**URL e token vão só no `/setup` (ou em Configurações) — nunca no
-chat, nunca no repositório.** O sistema testa a conexão antes de
-aceitar e nunca mostra o token de volta. Se o Render redeployar e
-zerar o disco local, basta repetir o `/setup` colando a mesma URL e
-token: a configuração que já existe no Turso é reconhecida e nada é
-apagado.
+**Senha e token vão só no Render — nunca no chat, nunca no
+repositório.** O sistema nunca mostra o token de volta. Com as 4
+variáveis, todo redeploy reconecta no mesmo banco e nada é apagado.
+Legado aceito: `BANCO_URL` (URL+token juntos) no lugar de
+`TURSO_URL`/`TURSO_TOKEN`.
 
 Também continua aceito o SQLite Cloud (`sqlitecloud://...`), se um
 dia a criação de projetos liberar.
@@ -270,19 +280,30 @@ npm run build   # gera dist/
 npm run lint    # tsc --noEmit
 ```
 
-## Variáveis de ambiente (nenhuma obrigatória)
+## Variáveis de ambiente
 
-O sistema único não precisa de nenhuma variável: usuário, senha,
-connection string e segredos internos vivem na tabela `config` do
-banco, definidos no `/setup`. A tabela abaixo é só compatibilidade
-com a instalação antiga e opções avançadas — nenhum valor de segredo
-vive neste repositório.
+A configuração do **administrador geral** são só 4 variáveis no
+Render (Environment). Com elas, o sistema sobe configurado sozinho
+após qualquer redeploy, sem `/setup`. Sem elas, o `/setup` manual
+continua funcionando (usuário, senha e segredos internos na tabela
+`config` do banco), mas o ponteiro do banco fica no disco efêmero
+do Render. Nenhum valor de segredo vive neste repositório.
 
-### Backend (Render → Environment)
+### As 4 variáveis do admin geral (Render → Environment)
 
 | Variável | Uso |
 | --- | --- |
-| `SQLITE_CLOUD_CONNECTION_STRING` | Alternativa ao `/setup`: URL+token do Turso (`libsql://...?authToken=...`) ou connection string do SQLite Cloud. Sem ela e sem `/setup`, cai no SQLite local efêmero. |
+| `ADMIN_USUARIO` | Login do administrador geral (ex.: `DuJao22`). |
+| `ADMIN_SENHA` | Senha do administrador geral, colada pelo João só no Render (nunca no repo/chat). No banco fica só o hash. |
+| `TURSO_URL` | Link do banco Turso (`libsql://seu-banco.turso.io`). |
+| `TURSO_TOKEN` | Token do banco Turso (leitura/escrita, sem expiração). |
+
+### Compatibilidade e opções avançadas
+
+| Variável | Uso |
+| --- | --- |
+| `BANCO_URL` / `BANCO_TOKEN` | Legado: URL+token juntos (`libsql://...?authToken=...`) ou URL com token separado, no lugar de `TURSO_URL`/`TURSO_TOKEN`. |
+| `SQLITE_CLOUD_CONNECTION_STRING` | Legado: URL+token do Turso ou connection string do SQLite Cloud. Sem nenhuma env e sem `/setup`, cai no SQLite local efêmero. |
 | `KIWIFY_WEBHOOK_TOKEN` | Legado/opcional: sem ela, vale o token gerado pelo sistema no `/setup`. |
 | `PAINEL_SECRET` | Segredo do JWT do painel do lojista (32+ caracteres). |
 | `ADMIN_MASTER_USERNAME` | Usuário do login do Admin Master. Opcional: sem ela, o padrão é `DuJao22` (maiúsculas/minúsculas não importam). |
