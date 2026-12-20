@@ -43,6 +43,9 @@ from datetime import timedelta
 from flask import jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import config_sistema as cfg
+import database
+
 from selfservice import (
     TOKEN_VALIDADE_DIAS,
     TOTAL_VAGAS,
@@ -276,6 +279,9 @@ def register_admin_master(app, get_db, database_identity):
                 );
                 """
             )
+            cfg.garantir_tabela_config(c)
+            cfg.garantir_coluna(c, "tokens_cadastro", "token_cifrado")
+            cfg.garantir_coluna(c, "lojas_dinamicas", "pin")
             c.commit()
             _initialized_paths.add(chave)
         return c
@@ -294,12 +300,11 @@ def register_admin_master(app, get_db, database_identity):
 
     def exigir_admin():
         """Retorna None se autorizado, ou a resposta de erro (503/401)."""
-        config = _config_admin()
-        segredo, faltando = config["segredo"], config["faltando"]
-        if faltando:
+        segredo = cfg.segredo_admin(conn())
+        if not segredo:
             return jsonify(
-                erro="admin master não configurado no servidor",
-                faltando=faltando,
+                erro="sistema ainda não configurado: faça o primeiro "
+                     "acesso em /setup",
             ), 503
         cabecalho = request.headers.get("Authorization", "")
         if not cabecalho.startswith("Bearer "):
@@ -348,31 +353,46 @@ def register_admin_master(app, get_db, database_identity):
     def admin_login():
         if not _rate_limit_ok("admin-login", limite=10, janela=60):
             return _erro("muitas tentativas; aguarde um minuto", 429)
-        config = _config_admin()
-        if config["faltando"]:
-            return jsonify(
-                erro="admin master não configurado no servidor",
-                faltando=config["faltando"],
-            ), 503
         body = request.get_json(silent=True) or {}
         usuario = str(body.get("usuario", "") or "")
         senha = str(body.get("senha", "") or "")
-        if not _credenciais_admin_ok(usuario, senha, config):
-            return _erro("credenciais inválidas", 401)
-        conn()  # garante as tabelas (incl. admin_acoes) desde o login
+        c = conn()  # garante as tabelas (incl. admin_acoes) desde o login
+        config = _config_admin()
+        segredo = cfg.segredo_admin(c)
+        if not segredo:
+            return jsonify(
+                erro="sistema ainda não configurado: faça o primeiro "
+                     "acesso em /setup",
+            ), 503
+        usuario_db, _hash_db = cfg.credenciais_admin(c)
+        if usuario_db:
+            # Sistema único: usuário/senha definidos no /setup.
+            if not cfg.senha_admin_ok(c, usuario, senha):
+                return _erro("credenciais inválidas", 401)
+            usuario_final = usuario_db
+        else:
+            # Instalação antiga só com envs (compatibilidade/testes).
+            if config["faltando"]:
+                return jsonify(
+                    erro="sistema ainda não configurado: faça o primeiro "
+                         "acesso em /setup",
+                ), 503
+            if not _credenciais_admin_ok(usuario, senha, config):
+                return _erro("credenciais inválidas", 401)
+            usuario_final = config["usuario"]
         import jwt
 
         expira = _agora_dt() + timedelta(hours=SESSAO_ADMIN_HORAS)
         jwt_token = jwt.encode(
             {"sub": ROLE_ADMIN, "role": ROLE_ADMIN,
-             "usuario": config["usuario"],
+             "usuario": usuario_final,
              "iat": int(_agora_dt().timestamp()),
              "exp": int(expira.timestamp())},
-            config["segredo"], algorithm="HS256",
+            segredo, algorithm="HS256",
         )
         return jsonify(
             ok=True, token=jwt_token, role=ROLE_ADMIN,
-            usuario=config["usuario"],
+            usuario=usuario_final,
             expira_em=expira.isoformat(),
         )
 
@@ -591,6 +611,7 @@ def register_admin_master(app, get_db, database_identity):
             "token": token_info,
             "cartao_resumo": cartao,
             "num_produtos": len(produtos),
+            "pin": row["pin"] if "pin" in row.keys() else None,
             "urls": _urls_loja(slug, row["nicho"]),
         }
 
@@ -742,9 +763,10 @@ def register_admin_master(app, get_db, database_identity):
             expira = _agora_dt() + timedelta(days=TOKEN_VALIDADE_DIAS)
             c.execute(
                 "INSERT INTO tokens_cadastro (token_hash,order_id,email,"
-                "expira_em,criado_em) VALUES (?,?,?,?,?)",
+                "expira_em,criado_em,token_cifrado) VALUES (?,?,?,?,?,?)",
                 (_hash_token(token_claro), order_id, destino,
-                 expira.isoformat(), _agora()),
+                 expira.isoformat(), _agora(),
+                 cfg.cifrar_token(c, token_claro)),
             )
             links = {
                 "vitrine": f"{_vitrine_url()}/ativar/{token_claro}",
@@ -921,3 +943,152 @@ def register_admin_master(app, get_db, database_identity):
                 "ip": r["ip"], "criado_em": r["criado_em"],
             })
         return jsonify(ok=True, total=len(acoes), acoes=acoes)
+
+    # -- PIN da loja: regenerar ---------------------------------------------
+    @app.post("/api/admin/lojas/<slug>/pin/regenerar")
+    def admin_regenerar_pin(slug):
+        erro = exigir_admin()
+        if erro:
+            return erro
+        slug = slug.strip().lower()
+        c = conn()
+        row = c.execute(
+            "SELECT slug FROM lojas_dinamicas WHERE slug=?", (slug,)
+        ).fetchone()
+        if row is None:
+            return _erro("loja não encontrada", 404)
+        novo_pin = cfg.gerar_pin()
+        try:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("UPDATE lojas_dinamicas SET pin=? WHERE slug=?",
+                      (novo_pin, slug))
+            auditar(c, "regenerar_pin", "loja", slug, "", {})
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+        return jsonify(ok=True, slug=slug, pin=novo_pin)
+
+    # -- links de cadastro (dentro do sistema) -------------------------------
+    @app.get("/api/admin/links-cadastro")
+    def admin_links_cadastro():
+        erro = exigir_admin()
+        if erro:
+            return erro
+        c = conn()
+        base = request.host_url.rstrip("/")
+        rows = c.execute(
+            "SELECT t.*, p.status AS compra_status, p.vaga_numero "
+            "FROM tokens_cadastro t "
+            "LEFT JOIN pedidos_kiwify p ON p.order_id=t.order_id "
+            "ORDER BY t.criado_em DESC LIMIT 100"
+        ).fetchall()
+        links = []
+        for r in rows:
+            status = _status_token_row(r)
+            token = (cfg.decifrar_token(c, r["token_cifrado"])
+                     if status == "valido" else None)
+            links.append({
+                "order_id": r["order_id"],
+                "email": r["email"],
+                "email_mascarado": _mascarar_email(r["email"]),
+                "compra_status": r["compra_status"],
+                "vaga_numero": r["vaga_numero"],
+                "status": status,
+                "expira_em": r["expira_em"],
+                "usado_em": r["usado_em"],
+                "criado_em": r["criado_em"],
+                "url_cadastro": f"{base}/ativar/{token}" if token else None,
+            })
+        return jsonify(ok=True, total=len(links), links=links)
+
+    @app.post("/api/admin/links-cadastro")
+    def admin_gerar_link_manual():
+        """Link de cadastro manual (ex.: cliente pagou por fora)."""
+        return _reemitir_link(None)
+
+    # -- configurações do sistema --------------------------------------------
+    @app.get("/api/admin/configuracoes")
+    def admin_configuracoes():
+        erro = exigir_admin()
+        if erro:
+            return erro
+        c = conn()
+        usuario_db, _ = cfg.credenciais_admin(c)
+        return jsonify(
+            ok=True,
+            usuario=usuario_db or _config_admin()["usuario"],
+            banco=database.backend_name(),
+            connection_string_definida=bool(
+                cfg.config_get(c, cfg.K_CONNECTION_STRING)
+                or database._cs_do_bootstrap()),
+            checkout_url=cfg.checkout_url(c),
+            webhook_url=f"{request.host_url.rstrip('/')}/api/webhooks/kiwify",
+            webhook_token=cfg.webhook_token(c),
+            setup_em=cfg.config_get(c, cfg.K_SETUP_EM),
+        )
+
+    @app.put("/api/admin/configuracoes")
+    def admin_configuracoes_put():
+        erro = exigir_admin()
+        if erro:
+            return erro
+        body = request.get_json(silent=True) or {}
+        c = conn()
+        resposta = {"ok": True}
+        try:
+            c.execute("BEGIN IMMEDIATE")
+            if body.get("regenerar_webhook_token"):
+                novo = secrets.token_urlsafe(48)
+                cfg.config_set(c, cfg.K_WEBHOOK_TOKEN, novo)
+                resposta["webhook_token"] = novo
+                auditar(c, "regenerar_webhook_token", "config", "", "", {})
+            if body.get("nova_senha"):
+                nova = str(body["nova_senha"])
+                if len(nova) < 8:
+                    c.rollback()
+                    return _erro("nova senha deve ter pelo menos 8 caracteres",
+                                 400, "nova_senha")
+                usuario_db, _ = cfg.credenciais_admin(c)
+                if usuario_db and not cfg.senha_admin_ok(
+                        c, usuario_db, str(body.get("senha_atual", ""))):
+                    c.rollback()
+                    return _erro("senha atual incorreta", 401)
+                cfg.config_set(c, cfg.K_SENHA_HASH,
+                               generate_password_hash(nova))
+                auditar(c, "trocar_senha_admin", "config", "", "", {})
+            if body.get("usuario"):
+                novo_usuario = str(body["usuario"]).strip()
+                if not (3 <= len(novo_usuario) <= 40):
+                    c.rollback()
+                    return _erro("usuário deve ter de 3 a 40 caracteres",
+                                 400, "usuario")
+                cfg.config_set(c, cfg.K_USUARIO, novo_usuario)
+                resposta["usuario"] = novo_usuario
+                auditar(c, "trocar_usuario_admin", "config", "", "", {})
+            if body.get("checkout_url"):
+                cfg.config_set(c, cfg.K_CHECKOUT_URL,
+                               str(body["checkout_url"]).strip())
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+        if body.get("connection_string") is not None and str(
+                body.get("connection_string")).strip():
+            cs = str(body["connection_string"]).strip()
+            try:
+                nuvem = database.connect_cloud(cs)
+                cfg.garantir_tabela_config(nuvem)
+                nuvem.close()
+            except Exception:
+                return _erro(
+                    "não consegui conectar no SQLite Cloud com essa "
+                    "connection string", 400, "connection_string")
+            import os as _os
+            database.salvar_pointer_cloud(
+                cs, _os.environ.get("DATABASE_PATH") or None)
+            resposta["banco"] = "sqlite-cloud"
+            resposta["aviso_banco"] = (
+                "Connection string salva. Os dados atuais não são "
+                "copiados automaticamente para o novo banco.")
+        return jsonify(resposta)

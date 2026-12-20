@@ -41,6 +41,8 @@ from datetime import datetime, timedelta, timezone
 from flask import jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import config_sistema as cfg
+
 TOTAL_VAGAS = 30
 TOKEN_VALIDADE_DIAS = 7
 SESSAO_VALIDADE_DIAS = 7
@@ -50,6 +52,7 @@ CARDAPIO_URL_PADRAO = "https://layon-cardapio-digital-demo.vercel.app"
 
 SLUGS_BLOQUEADOS = {
     "ativar", "painel", "api", "admin", "login", "cartao",
+    "setup", "comprar", "obrigado", "configuracoes",
     # slugs das demos atuais (vitrine/cardápio estáticos)
     "arca-grifes", "arcanjos-burger", "atelie-demo", "baiano-lanches",
     "brecho-agora-e-seu", "burgueria-qg55", "duchef-prime", "edy-jeans",
@@ -93,12 +96,30 @@ def _parse_dt(valor):
         return None
 
 
+def _base_sistema():
+    """Sistema único: em produção os links são da própria origem.
+    Env SISTEMA_URL força a base; localhost (testes/dev) mantém os
+    domínios antigos das demos."""
+    env = os.environ.get("SISTEMA_URL", "").strip().rstrip("/")
+    if env:
+        return env
+    try:
+        host = request.host_url.rstrip("/")
+    except Exception:
+        return None
+    if "localhost" in host or "127.0.0.1" in host:
+        return None
+    return host
+
+
 def _vitrine_url():
-    return os.environ.get("VITRINE_URL", VITRINE_URL_PADRAO).rstrip("/")
+    return (os.environ.get("VITRINE_URL", "").strip().rstrip("/")
+            or _base_sistema() or VITRINE_URL_PADRAO)
 
 
 def _cardapio_url():
-    return os.environ.get("CARDAPIO_URL", CARDAPIO_URL_PADRAO).rstrip("/")
+    return (os.environ.get("CARDAPIO_URL", "").strip().rstrip("/")
+            or _base_sistema() or CARDAPIO_URL_PADRAO)
 
 
 def _base_url(nicho):
@@ -484,6 +505,9 @@ def register_selfservice(app, get_db, database_identity):
                 );
                 """
             )
+            cfg.garantir_tabela_config(c)
+            cfg.garantir_coluna(c, "tokens_cadastro", "token_cifrado")
+            cfg.garantir_coluna(c, "lojas_dinamicas", "pin")
             c.commit()
             _initialized_paths.add(chave)
         return c
@@ -509,10 +533,13 @@ def register_selfservice(app, get_db, database_identity):
     # -- webhook Kiwify -----------------------------------------------------
     @app.post("/api/webhooks/kiwify")
     def webhook_kiwify():
-        token_webhook = os.environ.get("KIWIFY_WEBHOOK_TOKEN", "").strip()
+        # Token gerado pelo sistema no /setup (tabela config); env antiga
+        # continua aceita. Sem setup e sem env: 503 honesto.
+        token_webhook = cfg.webhook_token(conn())
         if not token_webhook:
             return _erro(
-                "webhook não configurado: defina KIWIFY_WEBHOOK_TOKEN no servidor", 503
+                "sistema ainda não configurado: faça o primeiro acesso "
+                "em /setup", 503
             )
         corpo_cru = request.get_data(cache=True) or b""
         esperado = hmac.new(
@@ -612,10 +639,11 @@ def register_selfservice(app, get_db, database_identity):
                     token_claro = secrets.token_urlsafe(32)
                     expira = _agora_dt() + timedelta(days=TOKEN_VALIDADE_DIAS)
                     c.execute(
-                        "INSERT INTO tokens_cadastro (token_hash,order_id,email,expira_em,criado_em)"
-                        " VALUES (?,?,?,?,?)",
+                        "INSERT INTO tokens_cadastro (token_hash,order_id,email,expira_em,criado_em,token_cifrado)"
+                        " VALUES (?,?,?,?,?,?)",
                         (_hash_token(token_claro), order_id, email or pedido["email"],
-                         expira.isoformat(), _agora()),
+                         expira.isoformat(), _agora(),
+                         cfg.cifrar_token(c, token_claro)),
                     )
                     destino = email or pedido["email"]
                     if destino:
@@ -761,14 +789,16 @@ def register_selfservice(app, get_db, database_identity):
             ).fetchone():
                 c.rollback()
                 return _erro("este slug já está em uso; escolha outro", 409, "slug")
+            pin_loja = cfg.gerar_pin()  # aleatório, um por loja
             c.execute(
                 "INSERT INTO lojas_dinamicas (slug,nicho,nome,cidade,cor_accent,cor_canvas,"
-                "whatsapp,instagram,premio,meta_selos,ativa,order_id,email_dono,senha_hash,criado_em)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?)",
+                "whatsapp,instagram,premio,meta_selos,ativa,order_id,email_dono,senha_hash,criado_em,pin)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
                 (slug, nicho, dados["nome"], dados["cidade"], dados["cor_accent"],
                  dados["cor_canvas"], dados["whatsapp"], dados["instagram"],
                  dados["premio"], dados["meta_selos"], token_row["order_id"],
-                 token_row["email"], generate_password_hash(senha), _agora()),
+                 token_row["email"], generate_password_hash(senha), _agora(),
+                 pin_loja),
             )
             for p in produtos:
                 c.execute(
@@ -792,7 +822,9 @@ def register_selfservice(app, get_db, database_identity):
 
         urls = _urls_loja(slug, nicho)
         return jsonify(
-            ok=True, slug=slug, nicho=nicho,
+            ok=True, slug=slug, nicho=nicho, pin=pin_loja,
+            aviso_pin="Guarde o PIN da sua loja: é ele que carimba e "
+                      "resgata o cartão fidelidade dos clientes.",
             cor_accent=dados["cor_accent"], cor_canvas=dados["cor_canvas"],
             cor_ajustada=dados["cor_ajustada"],
             urls=urls, url_loja=urls["loja"], url_cartao=urls["cartao"],
@@ -813,15 +845,8 @@ def register_selfservice(app, get_db, database_identity):
 
     # -- painel do lojista --------------------------------------------------
     def _segredo_painel():
-        segredo = os.environ.get("PAINEL_SECRET", "").strip()
-        if segredo:
-            return segredo
-        token_webhook = os.environ.get("KIWIFY_WEBHOOK_TOKEN", "").strip()
-        if token_webhook:
-            return hashlib.sha256(
-                ("painel:" + token_webhook).encode("utf-8")
-            ).hexdigest()
-        return None
+        # Gerado pelo sistema no /setup; env antiga continua aceita.
+        return cfg.segredo_painel(conn())
 
     @app.post("/api/painel/login")
     def painel_login():
@@ -829,7 +854,7 @@ def register_selfservice(app, get_db, database_identity):
             return _erro("muitas tentativas; aguarde um minuto", 429)
         segredo = _segredo_painel()
         if not segredo:
-            return _erro("painel não configurado: defina PAINEL_SECRET no servidor", 503)
+            return _erro("sistema ainda não configurado: faça o primeiro acesso em /setup", 503)
         body = request.get_json(silent=True) or {}
         slug = str(body.get("slug", "")).strip().lower()
         email = str(body.get("email", "")).strip().lower()
@@ -862,7 +887,7 @@ def register_selfservice(app, get_db, database_identity):
         """Retorna (row, erro_response)."""
         segredo = _segredo_painel()
         if not segredo:
-            return None, _erro("painel não configurado: defina PAINEL_SECRET no servidor", 503)
+            return None, _erro("sistema ainda não configurado: faça o primeiro acesso em /setup", 503)
         cabecalho = request.headers.get("Authorization", "")
         if not cabecalho.startswith("Bearer "):
             return None, _erro("sessão ausente; faça login no painel", 401)
@@ -892,6 +917,7 @@ def register_selfservice(app, get_db, database_identity):
         produtos = _serializar_produtos(c, row["slug"])
         loja = _serializar_loja(row, produtos)
         return jsonify(**loja, loja=loja, email_dono=row["email_dono"],
+                       pin=row["pin"] if "pin" in row.keys() else None,
                        urls=_urls_loja(row["slug"], row["nicho"]))
 
     @app.put("/api/painel/loja")

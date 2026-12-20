@@ -3,12 +3,19 @@ Camada de banco da fidelidade-api — decisão de João (2026-12-20):
 serviço/produto hospedado no Render, banco durável fora do Render,
 no SQLite Cloud.
 
-- Se a env SQLITE_CLOUD_CONNECTION_STRING estiver definida (valor colado
-  pelo próprio João no painel do Render, nunca no código/chat), conecta
-  no SQLite Cloud com o driver oficial `sqlitecloud` (pip).
-- Sem a env, fallback para SQLite local em DATABASE_PATH — só para
-  dev/testes/transição: no Render free o disco é efêmero e o banco local
-  pode zerar em redeploy.
+Sistema único (2026-12-20): a connection string é informada pelo João
+na tela de configuração inicial (/setup) e guardada na tabela `config`
+do banco local de partida (bootstrap) — nenhuma env é obrigatória.
+A env SQLITE_CLOUD_CONNECTION_STRING continua aceita como alternativa
+(compatibilidade/testes) e tem prioridade quando definida.
+
+- Com connection string (setup ou env), conecta no SQLite Cloud com o
+  driver oficial `sqlitecloud` (pip); toda a configuração e os dados
+  vivem lá. Se o disco local zerar num redeploy, basta repetir o
+  /setup informando a mesma connection string: o sistema reconhece a
+  configuração existente no cloud e reconecta sem apagar nada.
+- Sem connection string, SQLite local em DATABASE_PATH — no Render
+  free o disco é efêmero e pode zerar em redeploy.
 
 A connection string nunca é logada, devolvida em resposta nem exposta no
 health (que só diz "sqlite-cloud" ou "sqlite3-local").
@@ -40,9 +47,61 @@ ENV_CONNECTION_STRING = "SQLITE_CLOUD_CONNECTION_STRING"
 CAMINHO_PADRAO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fidelidade.db")
 
 
-def _connection_string():
-    # strip: tolera espaço/quebra de linha ao colar no painel.
-    return os.environ.get(ENV_CONNECTION_STRING, "").strip()
+def caminho_bootstrap(database_path=None):
+    """Banco local de partida: guarda só o ponteiro p/ o SQLite Cloud."""
+    return (
+        database_path
+        or os.environ.get("DATABASE_PATH", "").strip()
+        or CAMINHO_PADRAO
+    )
+
+
+def _cs_do_bootstrap(database_path=None):
+    """Connection string guardada pelo /setup na config do banco local."""
+    caminho = caminho_bootstrap(database_path)
+    if not os.path.exists(caminho):
+        return ""
+    try:
+        conn = sqlite3.connect(caminho)
+        try:
+            row = conn.execute(
+                "SELECT valor FROM config WHERE chave=?",
+                ("sqlite_cloud_connection_string",),
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return ""
+    return (row[0] or "").strip() if row else ""
+
+
+def salvar_pointer_cloud(connection_string, database_path=None):
+    """Guarda a connection string no banco local de partida (setup)."""
+    conn = sqlite3.connect(caminho_bootstrap(database_path))
+    try:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS config (
+                chave TEXT PRIMARY KEY,
+                valor TEXT NOT NULL DEFAULT '',
+                atualizado_em TEXT NOT NULL DEFAULT ''
+            )"""
+        )
+        conn.execute(
+            "INSERT INTO config (chave, valor) VALUES (?,?) "
+            "ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor",
+            ("sqlite_cloud_connection_string", connection_string.strip()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _connection_string(database_path=None):
+    # Env (compatibilidade) tem prioridade; senão, o que o /setup guardou.
+    env = os.environ.get(ENV_CONNECTION_STRING, "").strip()
+    if env:
+        return env
+    return _cs_do_bootstrap(database_path)
 
 
 def backend_name():
@@ -57,7 +116,7 @@ def identity(database_path=None):
     no fallback é o caminho do arquivo, para cada banco de teste
     inicializar as próprias tabelas.
     """
-    if _connection_string():
+    if _connection_string(database_path):
         return "sqlite-cloud"
     return database_path or CAMINHO_PADRAO
 
@@ -75,19 +134,28 @@ def _carregar_driver():
     return sqlitecloud
 
 
+def connect_cloud(connection_string):
+    """Conexão explícita no SQLite Cloud (teste do /setup)."""
+    driver = _carregar_driver()
+    return _CloudConnection(driver.connect(connection_string.strip()), driver)
+
+
+def connect_local(database_path=None):
+    conn = sqlite3.connect(caminho_bootstrap(database_path))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def connect(database_path=None):
-    """Abre uma conexão nova no backend selecionado pela env.
+    """Abre uma conexão nova no backend selecionado (setup ou env).
 
     Cloud: adaptador sobre o driver oficial. Local: sqlite3 da stdlib
     com row_factory=sqlite3.Row (comportamento idêntico ao anterior).
     """
-    connection_string = _connection_string()
+    connection_string = _connection_string(database_path)
     if connection_string:
-        driver = _carregar_driver()
-        return _CloudConnection(driver.connect(connection_string), driver)
-    conn = sqlite3.connect(database_path or CAMINHO_PADRAO)
-    conn.row_factory = sqlite3.Row
-    return conn
+        return connect_cloud(connection_string)
+    return connect_local(database_path)
 
 
 class Row(dict):

@@ -1,11 +1,20 @@
-# Fidelidade API — Layon Dev
-Cartão fidelidade com selos para vitrine de roupas e cardápio (sublink por loja).
-- Rodar local: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python app.py` (porta 5000)
-- PIN da loja (carimbo/resgate): env `LOJA_PIN`, padrão demo `1234` — trocar no Render.
-- Hospedagem (decisão de João): serviço/produto no **Render** (Blueprint a
-  partir deste repo/pasta) e banco durável **fora do Render, no SQLite
-  Cloud** — ver "Banco no SQLite Cloud" abaixo. Sem a connection string,
-  roda em SQLite local efêmero (só dev/transição; pode zerar em redeploy).
+# Plataforma Loja Global — sistema único (backend Flask)
+Um serviço Python só serve API + páginas (`/setup`, oferta em `/` e
+`/comprar`, `/obrigado`, `/admin/configuracoes`) + os frontends
+compilados (`/admin`, `/ativar/<token>`, `/painel`, `/<slug>`,
+`/<slug>/cartao`). Deploy oficial: `render.yaml` da raiz do repo.
+- Rodar local: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python app.py` (porta 5000), depois abra `/setup`.
+- **Nenhuma env obrigatória.** Primeiro acesso em `/setup`: usuário +
+  senha do administrador e, opcional, connection string do SQLite
+  Cloud. Configuração e segredos internos (gerados pelo sistema)
+  vivem na tabela `config` (`config_sistema.py`); páginas em
+  `paginas.py`. Envs antigas seguem aceitas só por compatibilidade.
+- PIN de cada loja: aleatório (6 dígitos), gerado na criação, no
+  banco; visível no admin e no painel do lojista, regenerável pelo
+  admin. `LOJA_PIN`/`1234` vale só para as lojas demo estáticas.
+- Banco: SQLite Cloud se a connection string for informada no
+  `/setup` (configuração mora lá; disco local guarda só o ponteiro);
+  sem ela, SQLite local efêmero (pode zerar em redeploy no Render).
 - Google Wallet: aguardando conta de emissor. Apple Wallet: requer Apple Developer.
 
 ## Google Wallet (passe nativo)
@@ -55,9 +64,9 @@ e libera a vaga. Pix/boleto gerado só registra, não libera nada.
   `sync: false`: o valor é colado pelo próprio João no painel do Render,
   nunca no repo/chat. Definida = banco no SQLite Cloud; ausente = SQLite
   local efêmero de dev/transição. Ver "Banco no SQLite Cloud".
-- `KIWIFY_WEBHOOK_TOKEN` — **obrigatória** para o webhook: token longo e
-  aleatório cadastrado na Kiwify, usado como chave do HMAC-SHA1 sobre o
-  corpo cru. Sem ela o webhook responde 503 honesto; assinatura errada, 401.
+- `KIWIFY_WEBHOOK_TOKEN` — legado/opcional: sem ela vale o token gerado
+  pelo sistema no `/setup` (exibido em `/admin/configuracoes` para
+  colar na Kiwify). Assinatura errada = 401; sem setup = 503.
   Guardar só no Render, nunca no repo/chat.
 - `PAINEL_SECRET` — segredo do JWT do painel (32+ caracteres). Sem ela, é
   derivado do `KIWIFY_WEBHOOK_TOKEN`; sem nenhuma das duas, login = 503.

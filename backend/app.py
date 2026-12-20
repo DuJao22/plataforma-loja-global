@@ -21,7 +21,7 @@ import string
 from datetime import datetime, timezone
 
 import qrcode
-from flask import Flask, g, jsonify, request, send_file
+from flask import Flask, g, jsonify, request, send_file, send_from_directory
 
 from database import backend_name as _backend_name
 from database import connect as _connect_database
@@ -87,6 +87,13 @@ def db():
                 criado_em TEXT NOT NULL
             )"""
         )
+        g.db.execute(
+            """CREATE TABLE IF NOT EXISTS config (
+                chave TEXT PRIMARY KEY,
+                valor TEXT NOT NULL DEFAULT '',
+                atualizado_em TEXT NOT NULL DEFAULT ''
+            )"""
+        )
         g.db.commit()
     return g.db
 
@@ -130,8 +137,22 @@ def buscar(codigo):
     return db().execute("SELECT * FROM cartoes WHERE codigo=?", (codigo.upper(),)).fetchone()
 
 
-def pin_ok(body):
-    return str(body.get("pin", "")) == os.environ.get("LOJA_PIN", LOJA_PIN)
+def pin_ok(body, loja_slug=None):
+    """PIN aleatório da própria loja (gerado na criação, no banco).
+    Loja demo/estática (sem cadastro dinâmico): PIN demo da env LOJA_PIN
+    ou 1234 documentado — só para as demos, nunca para cliente real."""
+    pin = str(body.get("pin", ""))
+    if loja_slug:
+        try:
+            row = db().execute(
+                "SELECT pin FROM lojas_dinamicas WHERE slug=?",
+                (loja_slug.lower(),),
+            ).fetchone()
+        except Exception:
+            row = None
+        if row is not None and row["pin"]:
+            return pin == str(row["pin"])
+    return pin == os.environ.get("LOJA_PIN", LOJA_PIN)
 
 
 @app.get("/api/health")
@@ -139,7 +160,10 @@ def health():
     db()
     # Só o nome do backend ("sqlite-cloud" ou "sqlite3-local");
     # nenhum dado da connection string é exposto.
-    return jsonify(ok=True, servico="fidelidade-api", banco=_backend_name())
+    import config_sistema as _cfg
+    return jsonify(ok=True, servico="plataforma-loja-global",
+                   banco=_backend_name(),
+                   configurado=_cfg.setup_concluido(db()))
 
 
 @app.post("/api/cartoes")
@@ -186,11 +210,11 @@ def obter_cartao(codigo):
 @app.post("/api/cartoes/<codigo>/carimbo")
 def carimbar(codigo):
     body = request.get_json(silent=True) or {}
-    if not pin_ok(body):
-        return jsonify(erro="PIN da loja incorreto"), 403
     row = buscar(codigo)
     if not row:
         return jsonify(erro="cartão não encontrado"), 404
+    if not pin_ok(body, row["loja_slug"]):
+        return jsonify(erro="PIN da loja incorreto"), 403
     if row["selos"] >= row["meta"]:
         return jsonify(**serializar(row), aviso="meta já completa; resgate o prêmio antes de carimbar")
     conn = db()
@@ -207,11 +231,11 @@ def carimbar(codigo):
 @app.post("/api/cartoes/<codigo>/resgatar")
 def resgatar(codigo):
     body = request.get_json(silent=True) or {}
-    if not pin_ok(body):
-        return jsonify(erro="PIN da loja incorreto"), 403
     row = buscar(codigo)
     if not row:
         return jsonify(erro="cartão não encontrado"), 404
+    if not pin_ok(body, row["loja_slug"]):
+        return jsonify(erro="PIN da loja incorreto"), 403
     if not row["premio_disponivel"]:
         return jsonify(erro="prêmio ainda não disponível", **serializar(row)), 409
     conn = db()
@@ -427,6 +451,94 @@ _register_admin_master(
     db,
     lambda: _database_identity(os.environ.get("DATABASE_PATH", DATABASE_PATH)),
 )
+
+
+# ---------------------------------------------------------------------------
+# Páginas do sistema único (/setup, oferta/checkout, /obrigado,
+# /admin/configuracoes) — HTML do próprio Flask, sem build.
+# ---------------------------------------------------------------------------
+from paginas import register_paginas as _register_paginas
+
+_register_paginas(app, db)
+
+
+# ---------------------------------------------------------------------------
+# Frontends compilados servidos pelo mesmo serviço (um só no Render).
+# Build: frontend-vitrine/dist (base /vitrine-app/) e
+# frontend-cardapio/dist (base /cardapio-app/) — ver render.yaml da raiz.
+# Sem build (dev/testes), as páginas do sistema continuam funcionando e
+# as rotas de loja respondem uma tela honesta com os links do sistema.
+# ---------------------------------------------------------------------------
+_RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_DISTS = {
+    "vitrine": os.path.join(_RAIZ, "frontend-vitrine", "dist"),
+    "cardapio": os.path.join(_RAIZ, "frontend-cardapio", "dist"),
+}
+_SLUGS_CARDAPIO = {
+    "sabor-demo", "expresso-burger", "duchef-prime", "gorillas-hamburgueria",
+    "homsi-burger", "baiano-lanches", "burgueria-qg55",
+    "zeppelin-hamburgueria", "toronto-hamburgueria", "arcanjos-burger",
+}
+_RESERVADOS = {"api", "setup", "comprar", "obrigado", "admin", "ativar",
+               "painel", "vitrine-app", "cardapio-app", "favicon.ico"}
+
+
+def _servir_app(tipo):
+    index = os.path.join(_DISTS[tipo], "index.html")
+    if os.path.exists(index):
+        return send_file(index)
+    return (
+        "<!doctype html><html lang='pt-BR'><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Layon Dev</title><body style='font-family:system-ui;"
+        "background:#0b0614;color:#f5f0ff;padding:32px 20px'>"
+        "<h1>Layon Dev</h1><p>Esta tela faz parte do aplicativo da loja "
+        "(build do frontend ainda não gerado neste ambiente).</p>"
+        "<p><a style='color:#c4b5fd' href='/comprar'>Página de venda</a> · "
+        "<a style='color:#c4b5fd' href='/setup'>Configuração inicial</a> · "
+        "<a style='color:#c4b5fd' href='/admin/configuracoes'>"
+        "Configurações</a></p></body></html>"
+    )
+
+
+@app.get("/vitrine-app/<path:caminho>")
+def _static_vitrine(caminho):
+    return send_from_directory(_DISTS["vitrine"], caminho)
+
+
+@app.get("/cardapio-app/<path:caminho>")
+def _static_cardapio(caminho):
+    return send_from_directory(_DISTS["cardapio"], caminho)
+
+
+@app.get("/admin")
+@app.get("/painel")
+@app.get("/ativar/<token>")
+def _telas_sistema(token=None):
+    return _servir_app("vitrine")
+
+
+def _tipo_da_loja(slug):
+    slug = slug.strip().lower()
+    if slug in _SLUGS_CARDAPIO:
+        return "cardapio"
+    try:
+        row = db().execute(
+            "SELECT nicho FROM lojas_dinamicas WHERE slug=?", (slug,)
+        ).fetchone()
+    except Exception:
+        row = None
+    if row is not None:
+        return "cardapio" if row["nicho"] == "hamburgueria" else "vitrine"
+    return "vitrine"
+
+
+@app.get("/<slug>")
+@app.get("/<slug>/cartao")
+def _loja_publica_pagina(slug):
+    if slug.strip().lower() in _RESERVADOS:
+        return jsonify(erro="não encontrado"), 404
+    return _servir_app(_tipo_da_loja(slug))
 
 
 if __name__ == "__main__":
