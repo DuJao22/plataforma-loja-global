@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 
 export const FIDELIDADE_API: string =
-  (import.meta as any).env?.VITE_FIDELIDADE_API ?? 'https://layon-fidelidade-api.onrender.com';
+  (import.meta as any).env?.VITE_FIDELIDADE_API ?? '';
 
 export type Nicho = 'roupa' | 'hamburgueria';
 /** Nicho deste app (vitrine = roupa; cardápio = hamburgueria). */
