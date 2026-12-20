@@ -1,0 +1,433 @@
+"""
+API do Cartão Fidelidade — Layon Dev
+Passe de carteira do celular com selos (estilo Apple/Google Wallet).
+Hoje: cartão web + QR + estrutura pronta para o passe nativo.
+Google Wallet: aguardando conta de emissor (gratuita, aprovação do Google).
+Apple Wallet: requer Apple Developer (US$ 99/ano) para assinar passes.
+
+PIN da loja (carimbo/resgate): variável de ambiente LOJA_PIN.
+Padrão demo documentado: 1234 — TROCAR no Render antes de uso real.
+
+Banco (decisão de João): serviço hospedado no Render, banco durável no
+SQLite Cloud fora do Render. Com a env SQLITE_CLOUD_CONNECTION_STRING
+definida (colada por ele no painel do Render) usa o SQLite Cloud; sem
+ela, fallback SQLite local em DATABASE_PATH (dev/testes; no Render free
+é efêmero). Camada e adaptador em database.py.
+"""
+import io
+import os
+import random
+import string
+from datetime import datetime, timezone
+
+import qrcode
+from flask import Flask, g, jsonify, request, send_file
+
+from database import backend_name as _backend_name
+from database import connect as _connect_database
+from database import identity as _database_identity
+
+app = Flask(__name__)
+
+DATABASE_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "fidelidade.db"))
+LOJA_PIN = os.environ.get("LOJA_PIN", "1234")
+PREMIO_PADRAO = "Prêmio da loja na última visita"
+META_PADRAO = 8
+
+ALLOWED_ORIGINS = {
+    "https://layon-vitrine-roupas-demo.vercel.app",
+    "https://layon-cardapio-digital-demo.vercel.app",
+}
+
+
+@app.after_request
+def cors(resp):
+    origin = request.headers.get("Origin", "")
+    # ADMIN_ORIGIN (opcional): origem exata do frontend Admin Master,
+    # quando ele tiver domínio próprio. Sem a env, nada muda.
+    admin_origin = os.environ.get("ADMIN_ORIGIN", "").strip().rstrip("/")
+    if origin in ALLOWED_ORIGINS or (admin_origin and origin == admin_origin) or origin.startswith("http://localhost") or origin.startswith("http://127.0.0.1"):
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, OPTIONS"
+    return resp
+
+
+@app.route("/api/<path:_>", methods=["OPTIONS"])
+def preflight(_):
+    return ("", 204)
+
+
+def db():
+    if "db" not in g:
+        # SQLite Cloud se SQLITE_CLOUD_CONNECTION_STRING estiver definida;
+        # senão SQLite local (DATABASE_PATH). Linhas sempre tipo Row/dict.
+        g.db = _connect_database(os.environ.get("DATABASE_PATH", DATABASE_PATH))
+        g.db.execute(
+            """CREATE TABLE IF NOT EXISTS cartoes (
+                codigo TEXT PRIMARY KEY,
+                loja_slug TEXT NOT NULL,
+                loja_nome TEXT NOT NULL,
+                nome TEXT NOT NULL,
+                whatsapp TEXT NOT NULL,
+                selos INTEGER NOT NULL DEFAULT 0,
+                meta INTEGER NOT NULL DEFAULT 8,
+                premio TEXT NOT NULL,
+                premio_disponivel INTEGER NOT NULL DEFAULT 0,
+                resgates INTEGER NOT NULL DEFAULT 0,
+                criado_em TEXT NOT NULL,
+                UNIQUE(loja_slug, whatsapp)
+            )"""
+        )
+        g.db.execute(
+            """CREATE TABLE IF NOT EXISTS eventos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                codigo TEXT NOT NULL,
+                tipo TEXT NOT NULL,
+                criado_em TEXT NOT NULL
+            )"""
+        )
+        g.db.commit()
+    return g.db
+
+
+@app.teardown_appcontext
+def fechar_db(_exc):
+    conn = g.pop("db", None)
+    if conn is not None:
+        conn.close()
+
+
+def agora():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def gerar_codigo(conn):
+    alfabeto = string.ascii_uppercase + string.digits
+    for _ in range(50):
+        codigo = "ML-" + "".join(random.choices(alfabeto, k=6))
+        if not conn.execute("SELECT 1 FROM cartoes WHERE codigo=?", (codigo,)).fetchone():
+            return codigo
+    raise RuntimeError("não foi possível gerar código único")
+
+
+def serializar(row):
+    return {
+        "codigo": row["codigo"],
+        "loja_slug": row["loja_slug"],
+        "loja_nome": row["loja_nome"],
+        "nome": row["nome"],
+        "selos": row["selos"],
+        "meta": row["meta"],
+        "premio": row["premio"],
+        "premio_disponivel": bool(row["premio_disponivel"]),
+        "resgates": row["resgates"],
+        "criado_em": row["criado_em"],
+    }
+
+
+def buscar(codigo):
+    return db().execute("SELECT * FROM cartoes WHERE codigo=?", (codigo.upper(),)).fetchone()
+
+
+def pin_ok(body):
+    return str(body.get("pin", "")) == os.environ.get("LOJA_PIN", LOJA_PIN)
+
+
+@app.get("/api/health")
+def health():
+    db()
+    # Só o nome do backend ("sqlite-cloud" ou "sqlite3-local");
+    # nenhum dado da connection string é exposto.
+    return jsonify(ok=True, servico="fidelidade-api", banco=_backend_name())
+
+
+@app.post("/api/cartoes")
+def criar_cartao():
+    body = request.get_json(silent=True) or {}
+    loja_slug = str(body.get("loja_slug", "")).strip().lower()
+    loja_nome = str(body.get("loja_nome", "")).strip()
+    nome = str(body.get("nome", "")).strip()
+    whatsapp = "".join(c for c in str(body.get("whatsapp", "")) if c.isdigit())
+    if not loja_slug or not nome or len(whatsapp) < 10:
+        return jsonify(erro="loja_slug, nome e whatsapp válido são obrigatórios"), 400
+    try:
+        meta = max(1, min(30, int(body.get("meta", META_PADRAO))))
+    except (TypeError, ValueError):
+        meta = META_PADRAO
+    premio = str(body.get("premio", "")).strip() or PREMIO_PADRAO
+
+    conn = db()
+    existente = conn.execute(
+        "SELECT * FROM cartoes WHERE loja_slug=? AND whatsapp=?", (loja_slug, whatsapp)
+    ).fetchone()
+    if existente:
+        return jsonify(**serializar(existente), ja_existia=True)
+
+    codigo = gerar_codigo(conn)
+    conn.execute(
+        "INSERT INTO cartoes (codigo, loja_slug, loja_nome, nome, whatsapp, selos, meta, premio, criado_em)"
+        " VALUES (?,?,?,?,?,0,?,?,?)",
+        (codigo, loja_slug, loja_nome or loja_slug, nome, whatsapp, meta, premio, agora()),
+    )
+    conn.execute("INSERT INTO eventos (codigo, tipo, criado_em) VALUES (?,?,?)", (codigo, "criacao", agora()))
+    conn.commit()
+    return jsonify(**serializar(buscar(codigo)), ja_existia=False), 201
+
+
+@app.get("/api/cartoes/<codigo>")
+def obter_cartao(codigo):
+    row = buscar(codigo)
+    if not row:
+        return jsonify(erro="cartão não encontrado"), 404
+    return jsonify(serializar(row))
+
+
+@app.post("/api/cartoes/<codigo>/carimbo")
+def carimbar(codigo):
+    body = request.get_json(silent=True) or {}
+    if not pin_ok(body):
+        return jsonify(erro="PIN da loja incorreto"), 403
+    row = buscar(codigo)
+    if not row:
+        return jsonify(erro="cartão não encontrado"), 404
+    if row["selos"] >= row["meta"]:
+        return jsonify(**serializar(row), aviso="meta já completa; resgate o prêmio antes de carimbar")
+    conn = db()
+    selos = row["selos"] + 1
+    conn.execute(
+        "UPDATE cartoes SET selos=?, premio_disponivel=? WHERE codigo=?",
+        (selos, 1 if selos >= row["meta"] else 0, row["codigo"]),
+    )
+    conn.execute("INSERT INTO eventos (codigo, tipo, criado_em) VALUES (?,?,?)", (row["codigo"], "carimbo", agora()))
+    conn.commit()
+    return jsonify(serializar(buscar(codigo)))
+
+
+@app.post("/api/cartoes/<codigo>/resgatar")
+def resgatar(codigo):
+    body = request.get_json(silent=True) or {}
+    if not pin_ok(body):
+        return jsonify(erro="PIN da loja incorreto"), 403
+    row = buscar(codigo)
+    if not row:
+        return jsonify(erro="cartão não encontrado"), 404
+    if not row["premio_disponivel"]:
+        return jsonify(erro="prêmio ainda não disponível", **serializar(row)), 409
+    conn = db()
+    conn.execute(
+        "UPDATE cartoes SET selos=0, premio_disponivel=0, resgates=resgates+1 WHERE codigo=?",
+        (row["codigo"],),
+    )
+    conn.execute("INSERT INTO eventos (codigo, tipo, criado_em) VALUES (?,?,?)", (row["codigo"], "resgate", agora()))
+    conn.commit()
+    return jsonify(serializar(buscar(codigo)))
+
+
+@app.get("/api/cartoes/<codigo>/qr.png")
+def qr_png(codigo):
+    row = buscar(codigo)
+    if not row:
+        return jsonify(erro="cartão não encontrado"), 404
+    img = qrcode.make(row["codigo"])
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png")
+
+
+@app.get("/api/lojas/<slug>/resumo")
+def resumo_loja(slug):
+    conn = db()
+    slug = slug.lower()
+    total = conn.execute("SELECT COUNT(*) c FROM cartoes WHERE loja_slug=?", (slug,)).fetchone()["c"]
+    selos = conn.execute(
+        "SELECT COUNT(*) c FROM eventos e JOIN cartoes c ON c.codigo=e.codigo WHERE c.loja_slug=? AND e.tipo='carimbo'",
+        (slug,),
+    ).fetchone()["c"]
+    disponiveis = conn.execute(
+        "SELECT COUNT(*) c FROM cartoes WHERE loja_slug=? AND premio_disponivel=1", (slug,)
+    ).fetchone()["c"]
+    resgatados = conn.execute(
+        "SELECT COALESCE(SUM(resgates),0) c FROM cartoes WHERE loja_slug=?", (slug,)
+    ).fetchone()["c"]
+    return jsonify(
+        loja_slug=slug,
+        total_cartoes=total,
+        selos_dados=selos,
+        premios_disponiveis=disponiveis,
+        premios_resgatados=resgatados,
+    )
+
+
+@app.get("/api/cartoes/<codigo>/wallet")
+def wallet(codigo):
+    row = buscar(codigo)
+    if not row:
+        return jsonify(erro="cartão não encontrado"), 404
+    dados = serializar(row)
+    return jsonify(
+        google_wallet="aguardando conta de emissor",
+        apple_wallet="requer Apple Developer",
+        mensagem=(
+            "O passe nativo ainda não está ativo: Google Wallet aguarda a conta de emissor "
+            "e o iPhone requer Apple Developer. Por enquanto use este cartão web com QR."
+        ),
+        passe={
+            "nome": dados["nome"],
+            "loja": dados["loja_nome"],
+            "loja_slug": dados["loja_slug"],
+            "codigo": dados["codigo"],
+            "selos": dados["selos"],
+            "meta": dados["meta"],
+            "premio": dados["premio"],
+            "geofence": {
+                "descricao": "Coordenadas da loja embutidas no passe; o celular do cliente detecta a proximidade e mostra o cartão na tela bloqueada.",
+                "latitude": None,
+                "longitude": None,
+                "raio_metros": 50,
+            },
+        },
+    )
+
+
+
+
+# ---------------------------------------------------------------------------
+# Google Wallet (passe nativo) — pronto para ligar, sem fingir.
+# Exige conta de emissor aprovada no Google Pay & Wallet Console +
+# service account com acesso à Google Wallet API. Sem as envs abaixo,
+# responde 503 honesto listando o que falta. Nenhuma credencial no código.
+#   GOOGLE_WALLET_ISSUER_ID            ex.: 3388000000022xxxxxx
+#   GOOGLE_WALLET_SERVICE_ACCOUNT_JSON  JSON do service account (ou base64 dele)
+#   GOOGLE_WALLET_LOJA_LOCATIONS_JSON   opcional: {"slug":[lat,lng], ...}
+#                                       (geofence: o celular mostra o passe perto da loja)
+# ---------------------------------------------------------------------------
+import base64
+import json
+import re
+import time
+
+
+def _google_wallet_config():
+    issuer = os.environ.get("GOOGLE_WALLET_ISSUER_ID", "").strip()
+    bruto = os.environ.get("GOOGLE_WALLET_SERVICE_ACCOUNT_JSON", "").strip()
+    faltando = []
+    if not issuer:
+        faltando.append("GOOGLE_WALLET_ISSUER_ID")
+    if not bruto:
+        faltando.append("GOOGLE_WALLET_SERVICE_ACCOUNT_JSON")
+    if faltando:
+        return None, faltando
+    try:
+        try:
+            conta = json.loads(bruto)
+        except json.JSONDecodeError:
+            conta = json.loads(base64.b64decode(bruto))
+        if not conta.get("client_email") or not conta.get("private_key"):
+            raise ValueError("service account sem client_email/private_key")
+    except Exception:
+        return None, ["GOOGLE_WALLET_SERVICE_ACCOUNT_JSON inválido (JSON do service account ou base64 dele)"]
+    return (issuer, conta), []
+
+
+@app.get("/api/cartoes/<codigo>/wallet/google")
+def wallet_google(codigo):
+    row = buscar(codigo)
+    if not row:
+        return jsonify(erro="cartão não encontrado"), 404
+    config, faltando = _google_wallet_config()
+    if config is None:
+        return jsonify(
+            erro="Google Wallet ainda não ativado",
+            faltando=faltando,
+            como_ativar=(
+                "Criar conta de emissor no Google Pay & Wallet Console, aguardar aprovação, "
+                "criar service account com acesso à Google Wallet API e definir as envs no Render."
+            ),
+        ), 503
+    issuer, conta = config
+    dados = serializar(row)
+    slug = re.sub(r"[^A-Za-z0-9_.-]", "-", dados["loja_slug"]) or "loja"
+    class_id = f"{issuer}.{slug}"
+    object_id = f"{issuer}.{dados['codigo']}"
+    locations = []
+    try:
+        mapa = json.loads(os.environ.get("GOOGLE_WALLET_LOJA_LOCATIONS_JSON", "{}"))
+        lat_lng = mapa.get(dados["loja_slug"])
+        if lat_lng and len(lat_lng) == 2:
+            locations = [{"latitude": float(lat_lng[0]), "longitude": float(lat_lng[1])}]
+    except Exception:
+        locations = []
+    classe = {
+        "id": class_id,
+        "issuerName": dados["loja_nome"],
+        "programName": f"Clube Fidelidade {dados['loja_nome']}",
+        "reviewStatus": "UNDER_REVIEW",
+        "locations": locations,
+    }
+    objeto = {
+        "id": object_id,
+        "classId": class_id,
+        "state": "ACTIVE",
+        "accountId": dados["codigo"],
+        "accountName": dados["nome"],
+        "loyaltyPoints": {
+            "label": "Selos",
+            "balance": {"int": dados["selos"]},
+        },
+        "barcode": {"type": "QR_CODE", "value": dados["codigo"], "alternateText": dados["codigo"]},
+        "textModulesData": [
+            {"header": "Prêmio", "body": dados["premio"], "id": "premio"},
+            {"header": "Progresso", "body": f"{dados['selos']}/{dados['meta']} selos", "id": "progresso"},
+        ],
+        "locations": locations,
+    }
+    claims = {
+        "iss": conta["client_email"],
+        "aud": "google",
+        "typ": "savetowallet",
+        "iat": int(time.time()),
+        "payload": {"loyaltyClasses": [classe], "loyaltyObjects": [objeto]},
+    }
+    try:
+        import jwt  # PyJWT
+
+        token = jwt.encode(claims, conta["private_key"], algorithm="RS256")
+    except Exception:
+        return jsonify(erro="falha ao assinar o passe (verifique a chave do service account)"), 503
+    return jsonify(save_url=f"https://pay.google.com/gp/v/save/{token}")
+
+
+# ---------------------------------------------------------------------------
+# Self-service (webhook Kiwify -> token de cadastro -> loja dinâmica ->
+# painel do lojista). Implementação em selfservice.py; os endpoints do
+# cartão fidelidade acima não mudam.
+# ---------------------------------------------------------------------------
+from selfservice import register_selfservice as _register_selfservice
+
+_register_selfservice(
+    app,
+    db,
+    # Chave de inicialização das tabelas: "sqlite-cloud" no cloud,
+    # caminho do arquivo no fallback local.
+    lambda: _database_identity(os.environ.get("DATABASE_PATH", DATABASE_PATH)),
+)
+
+
+# ---------------------------------------------------------------------------
+# Admin Master (visão geral do João: resumo, lojas, suspender/ativar,
+# reemitir link, liberar vaga, auditoria). Implementação em
+# admin_master.py; sem as envs ADMIN_MASTER_* responde 503 honesto.
+# ---------------------------------------------------------------------------
+from admin_master import register_admin_master as _register_admin_master
+
+_register_admin_master(
+    app,
+    db,
+    lambda: _database_identity(os.environ.get("DATABASE_PATH", DATABASE_PATH)),
+)
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))

@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: layon-fidelidade-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    healthCheckPath: /api/health
+    envVars:
+      # Banco durável no SQLite Cloud (fora do Render): o valor é colado
+      # pelo próprio João no painel do Render (Environment), nunca no
+      # repo/chat. Sem esta env, o serviço cai no SQLite local efêmero.
+      - key: SQLITE_CLOUD_CONNECTION_STRING
+        sync: false
+      - key: KIWIFY_WEBHOOK_TOKEN
+        sync: false
+      - key: PAINEL_SECRET
+        sync: false
+      # Admin Master: hash da senha do João + segredo do JWT admin.
+      # Valores colados por ele no painel; sem eles, /api/admin/* = 503.
+      - key: ADMIN_MASTER_PASSWORD_HASH
+        sync: false
+      - key: ADMIN_MASTER_SECRET
+        sync: false
+      - key: LOJA_PIN
+        sync: false
+      # Fallback local (dev/transição); ignorado quando a connection
+      # string do SQLite Cloud está definida.
+      - key: DATABASE_PATH
+        value: /tmp/fidelidade.db
