@@ -358,10 +358,10 @@ código) e, se os domínios finais mudarem, atualize `VITRINE_URL` e
 
 ```bash
 cd backend
-.venv/bin/python -m unittest test_sistema test_turso test_selfservice test_admin_master -v
+.venv/bin/python -m unittest discover -p 'test_*.py' -v
 ```
 
-São 52 testes com Flask test_client, SQLite temporário e variáveis
+São 63 testes com Flask test_client, SQLite temporário e variáveis
 de teste (sem rede): assinatura e idempotência do webhook, Pix sem
 liberação, token (status, reuso e expiração), cadastro de loja de
 roupas e de hamburgueria, regras de slug, loja pública, login e
@@ -372,6 +372,55 @@ sem vazar a connection string) e o Admin Master (login usuário +
 senha via `ADMIN_MASTER_PASSWORD`/`_HASH`/`_TOKEN`, 503 sem env,
 resumo, lista/busca/filtros, suspender/ativar, reemitir link,
 liberar vaga e auditoria).
+
+## Layon Vitrine — SaaS completo (especificação implementada)
+
+A especificação completa está em
+[`ESPECIFICACAO-LAYON-VITRINE.md`](ESPECIFICACAO-LAYON-VITRINE.md).
+Sobre a mesma arquitetura (um Flask só, `/setup`, slug por loja),
+o sistema ganhou os três ambientes do SaaS multi-lojista:
+
+- **Super Admin SaaS** em `/admin/saas`: resumo com MRR, lojistas,
+  pedidos e volume; planos Básico (50 produtos/1 usuário),
+  Profissional (500/3) e Premium (ilimitado/10) com preços definidos
+  pelo admin; assinaturas por loja; ativar/suspender/bloquear/marcar
+  inadimplente; cupons da plataforma; exportação CSV; configuração
+  da Layon AI (chave write-only, nunca devolvida).
+- **Painel do lojista completo** em `/painel/completo` (dono ou
+  equipe com perfil/permissões): dashboard de vendas/lucro,
+  produtos com variações tamanho/cor, SKU, custo e estoque
+  individual, movimentações e ajuste de estoque, categorias,
+  pedidos com status `novo → aguardando_pagamento → aprovado →
+  preparacao → enviado → entregue` (cancelar devolve estoque),
+  CRM automático a partir dos pedidos, financeiro com despesas,
+  cupons, equipe, personalização (logo/banner/cores/frete/link de
+  pagamento/pixel/analytics/SEO), notificações, plano com limites
+  aplicados no backend e Layon AI (descrição, preço, promoção —
+  sem chave configurada, estado honesto de não ativada).
+- **Loja pública nova** em `/<slug>/loja`: hero com a identidade da
+  loja, busca e filtros, grade com estoque, variação tamanho/cor,
+  carrinho, checkout (retirada/entrega, cupom, frete da
+  configuração) com pagamento por WhatsApp, Pix, cartão ou na
+  entrega — o pedido nasce no sistema, baixa o estoque, alimenta o
+  CRM e gera o resumo no WhatsApp da loja; pagamento online usa o
+  **link de pagamento configurável do lojista** (nenhum gateway
+  inventado). **Área do cliente** em `/<slug>/conta`: cadastro,
+  pedidos, favoritos, endereços, exportação e exclusão (LGPD).
+
+Backend em `backend/saas.py` (19 tabelas novas, isolamento por loja
+em todas as consultas), telas em
+`frontend-*/src/components/LayonVitrine.tsx` (idêntico nos dois
+apps, mobile-first, referência visual dos componentes 21st.dev já
+baixados). As rotas antigas (`/setup`, `/admin`, `/ativar`,
+`/comprar`, `/obrigado`, `/<slug>`, `/<slug>/cartao`, `/painel`)
+continuam funcionando.
+
+Fica como configuração/futuro honesto: gateway de pagamento do
+lojista com confirmação automática (hoje link configurável +
+confirmação manual do status), domínio próprio por loja (campo
+liberado por plano, DNS é externo), nota fiscal, API oficial do
+WhatsApp Business, recorrência automática das assinaturas,
+marketplace e app Android/iOS.
 
 ## Limites honestos
 
