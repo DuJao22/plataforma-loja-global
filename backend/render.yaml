@@ -1,6 +1,7 @@
 # Backend isolado (uso legado/dev). O deploy oficial é UM serviço só,
 # pelo render.yaml da raiz do repositório (API + páginas + frontends).
-# Nenhuma env obrigatória: configuração inicial em /setup.
+# Admin geral: 4 variáveis no Render (ADMIN_USUARIO, ADMIN_SENHA,
+# TURSO_URL, TURSO_TOKEN). Sem elas, configuração manual em /setup.
 services:
   - type: web
     name: plataforma-loja-global-api
@@ -10,5 +11,17 @@ services:
     startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
     healthCheckPath: /api/health
     envVars:
+      # As 4 variáveis do ADMIN GERAL (valores colados pelo João só
+      # no painel do Render; sync: false = o repo nunca guarda valor).
+      # Com elas, o sistema sobe configurado sozinho após qualquer
+      # redeploy, sem /setup e sem apagar dados.
+      - key: ADMIN_USUARIO
+        sync: false
+      - key: ADMIN_SENHA
+        sync: false
+      - key: TURSO_URL
+        sync: false
+      - key: TURSO_TOKEN
+        sync: false
       - key: DATABASE_PATH
         value: /tmp/plataforma.db

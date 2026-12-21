@@ -83,10 +83,15 @@ def _config_admin():
     faltando lista só NOMES de env (nunca valores), para o 503 honesto.
     """
     usuario = (
-        os.environ.get("ADMIN_MASTER_USERNAME", "").strip()
+        os.environ.get("ADMIN_USUARIO", "").strip()
+        or os.environ.get("ADMIN_MASTER_USERNAME", "").strip()
         or USUARIO_ADMIN_PADRAO
     )
-    senha_texto = os.environ.get("ADMIN_MASTER_PASSWORD", "").strip()
+    # ADMIN_SENHA: senha do admin geral (2 das 4 variáveis do Render).
+    senha_texto = (
+        os.environ.get("ADMIN_SENHA", "")
+        or os.environ.get("ADMIN_MASTER_PASSWORD", "").strip()
+    )
     senha_hash = os.environ.get("ADMIN_MASTER_PASSWORD_HASH", "").strip()
     token = os.environ.get("ADMIN_MASTER_TOKEN", "").strip()
     segredo = os.environ.get("ADMIN_MASTER_SECRET", "").strip()
@@ -101,7 +106,7 @@ def _config_admin():
     faltando = []
     if not senha_texto and not senha_hash and not token:
         faltando.append(
-            "ADMIN_MASTER_PASSWORD ou ADMIN_MASTER_PASSWORD_HASH"
+            "ADMIN_SENHA ou ADMIN_MASTER_PASSWORD_HASH"
             " ou ADMIN_MASTER_TOKEN"
         )
     if not segredo:
@@ -300,14 +305,43 @@ def register_admin_master(app, get_db, database_identity):
              json.dumps(detalhes or {}, ensure_ascii=False), _ip(), _agora()),
         )
 
+    def _erro_nao_configurado():
+        return jsonify(
+            erro="sistema ainda não configurado — faça o /setup. Se o "
+                 "banco já existe no Turso, ligue as variáveis TURSO_URL e "
+                 "TURSO_TOKEN no Render (Environment) e faça o redeploy: o "
+                 "sistema reconecta sozinho, sem apagar nada",
+        ), 503
+
+    def _erro_falha_amigavel(c=None):
+        """Exceção inesperada vira erro claro em português (nunca 500
+        genérico em HTML, que a tela mostra como 'algo deu errado')."""
+        try:
+            configurado = cfg.setup_concluido(c) if c is not None else False
+        except Exception:
+            configurado = False
+        if not configurado:
+            return _erro_nao_configurado()
+        return jsonify(
+            erro="não consegui concluir agora e nada foi alterado. "
+                 "Confira se o banco está ligado (variáveis TURSO_URL e "
+                 "TURSO_TOKEN no Render) e tente de novo",
+        ), 500
+
     def exigir_admin():
         """Retorna None se autorizado, ou a resposta de erro (503/401)."""
-        segredo = cfg.segredo_admin(conn())
-        if not segredo:
+        try:
+            segredo = cfg.segredo_admin(conn())
+        except Exception:
+            # Banco inacessível (ex.: TURSO_URL errada ou nuvem fora
+            # do ar): mensagem clara em vez de 500 genérico.
             return jsonify(
-                erro="sistema ainda não configurado: faça o primeiro "
-                     "acesso em /setup",
+                erro="não consegui conectar no banco de dados; confira "
+                     "as variáveis TURSO_URL e TURSO_TOKEN no Render e "
+                     "faça o redeploy",
             ), 503
+        if not segredo:
+            return _erro_nao_configurado()
         cabecalho = request.headers.get("Authorization", "")
         if not cabecalho.startswith("Bearer "):
             return _erro("sessão admin ausente; faça login", 401)
@@ -358,14 +392,20 @@ def register_admin_master(app, get_db, database_identity):
         body = request.get_json(silent=True) or {}
         usuario = str(body.get("usuario", "") or "")
         senha = str(body.get("senha", "") or "")
-        c = conn()  # garante as tabelas (incl. admin_acoes) desde o login
-        config = _config_admin()
-        segredo = cfg.segredo_admin(c)
-        if not segredo:
+        try:
+            c = conn()  # garante as tabelas (incl. admin_acoes) desde o login
+            # Admin geral por env sobe configurado sozinho (sem /setup).
+            cfg.garantir_configuracao(c)
+            segredo = cfg.segredo_admin(c)
+        except Exception:
             return jsonify(
-                erro="sistema ainda não configurado: faça o primeiro "
-                     "acesso em /setup",
+                erro="não consegui conectar no banco de dados; confira "
+                     "as variáveis TURSO_URL e TURSO_TOKEN no Render e "
+                     "faça o redeploy",
             ), 503
+        config = _config_admin()
+        if not segredo:
+            return _erro_nao_configurado()
         usuario_db, _hash_db = cfg.credenciais_admin(c)
         if usuario_db:
             # Sistema único: usuário/senha definidos no /setup.
@@ -375,10 +415,7 @@ def register_admin_master(app, get_db, database_identity):
         else:
             # Instalação antiga só com envs (compatibilidade/testes).
             if config["faltando"]:
-                return jsonify(
-                    erro="sistema ainda não configurado: faça o primeiro "
-                         "acesso em /setup",
-                ), 503
+                return _erro_nao_configurado()
             if not _credenciais_admin_ok(usuario, senha, config):
                 return _erro("credenciais inválidas", 401)
             usuario_final = config["usuario"]
@@ -662,8 +699,11 @@ def register_admin_master(app, get_db, database_identity):
             )
             c.commit()
         except Exception:
-            c.rollback()
-            raise
+            try:
+                c.rollback()
+            except Exception:
+                pass
+            return _erro_falha_amigavel(c)
         return jsonify(
             ok=True, slug=slug, ativa=ativa,
             status="ativa" if ativa else "suspensa",
@@ -808,8 +848,11 @@ def register_admin_master(app, get_db, database_identity):
             apos_30 = bool(pedido["apos_30"])
             c.commit()
         except Exception:
-            c.rollback()
-            raise
+            try:
+                c.rollback()
+            except Exception:
+                pass
+            return _erro_falha_amigavel(c)
 
         # O token em claro só aparece nesta resposta autenticada (e no
         # outbox, como no fluxo do webhook) para o João entregar o link
@@ -874,7 +917,10 @@ def register_admin_master(app, get_db, database_identity):
                 ).fetchone()
             if pedido is None:
                 c.rollback()
-                return _erro("compra/vaga não encontrada", 404)
+                return _erro(
+                    "compra não encontrada: nenhuma compra ocupa essa "
+                    "vaga dos 30 (confira o número da vaga ou o "
+                    "order_id)", 404)
             if pedido["status"] != "aprovado" or pedido["vaga_numero"] is None:
                 c.rollback()
                 return _erro(
@@ -914,8 +960,11 @@ def register_admin_master(app, get_db, database_identity):
             resumo_vagas = vagas_resumo(c)
             c.commit()
         except Exception:
-            c.rollback()
-            raise
+            try:
+                c.rollback()
+            except Exception:
+                pass
+            return _erro_falha_amigavel(c)
         return jsonify(
             ok=True, order_id=order_id, vaga_liberada=vaga_liberada,
             loja_suspensa=loja_suspensa, token_invalidado=token_invalidado,
@@ -970,8 +1019,11 @@ def register_admin_master(app, get_db, database_identity):
             auditar(c, "regenerar_pin", "loja", slug, "", {})
             c.commit()
         except Exception:
-            c.rollback()
-            raise
+            try:
+                c.rollback()
+            except Exception:
+                pass
+            return _erro_falha_amigavel(c)
         return jsonify(ok=True, slug=slug, pin=novo_pin)
 
     # -- links de cadastro (dentro do sistema) -------------------------------
@@ -1024,8 +1076,10 @@ def register_admin_master(app, get_db, database_identity):
             ok=True,
             usuario=usuario_db or _config_admin()["usuario"],
             banco=database.backend_name(),
+            banco_por_env=database.banco_ligado_por_env(),
             connection_string_definida=bool(
-                cfg.config_get(c, cfg.K_CONNECTION_STRING)
+                database.banco_ligado_por_env()
+                or cfg.config_get(c, cfg.K_CONNECTION_STRING)
                 or database._cs_do_bootstrap()),
             checkout_url=cfg.checkout_url(c),
             webhook_url=f"{request.host_url.rstrip('/')}/api/webhooks/kiwify",
@@ -1076,8 +1130,11 @@ def register_admin_master(app, get_db, database_identity):
                                str(body["checkout_url"]).strip())
             c.commit()
         except Exception:
-            c.rollback()
-            raise
+            try:
+                c.rollback()
+            except Exception:
+                pass
+            return _erro_falha_amigavel(c)
         if body.get("connection_string") is not None and str(
                 body.get("connection_string")).strip():
             cs = database.normalizar_connection_string(

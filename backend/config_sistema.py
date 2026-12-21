@@ -14,10 +14,19 @@ o João nunca vê nem cola chave nenhuma. A única cola externa
 inevitável é o token do webhook, exibido na tela de Configurações
 (/admin/configuracoes) para ele colar uma vez na Kiwify.
 
+Configuração do ADMIN GERAL por variáveis de ambiente (ajuste de
+João, 2026-12-20): exatamente 4 variáveis no Render —
+ADMIN_USUARIO (login), ADMIN_SENHA (senha), TURSO_URL (link do
+banco) e TURSO_TOKEN (token do banco; as duas últimas em
+database.py). Com as 4, o sistema sobe configurado sozinho após
+qualquer redeploy, sem /setup: o administrador é instalado/
+sincronizado no banco na nuvem na inicialização (senha só como
+hash) e os segredos internos persistem lá dentro.
+
 Compatibilidade: envs antigas (KIWIFY_WEBHOOK_TOKEN, PAINEL_SECRET,
-ADMIN_MASTER_*) continuam valendo se definidas — servem para os testes
-e para a instalação anterior. Sem env e sem setup, nada é inventado:
-webhook/painel/admin respondem 503 pedindo o /setup.
+ADMIN_MASTER_*, BANCO_URL) continuam valendo se definidas. Sem env
+e sem setup, nada é inventado: webhook/painel/admin respondem 503
+pedindo o /setup.
 """
 import base64
 import hashlib
@@ -86,8 +95,30 @@ def config_set(conn, chave, valor):
     )
 
 
+def admin_env():
+    """(usuario, senha) do admin geral vindos das envs, ou (None, None).
+
+    ADMIN_USUARIO + ADMIN_SENHA são 2 das 4 variáveis do admin geral
+    no Render (as outras são TURSO_URL + TURSO_TOKEN). A senha nunca
+    é logada nem devolvida em resposta.
+    """
+    usuario = os.environ.get("ADMIN_USUARIO", "").strip()
+    senha = os.environ.get("ADMIN_SENHA", "")
+    if usuario and senha:
+        return usuario, senha
+    return None, None
+
+
 def setup_concluido(conn):
     return bool(config_get(conn, K_SENHA_HASH))
+
+
+def sistema_configurado(conn):
+    """Configurado = setup no banco OU admin geral definido por env."""
+    if setup_concluido(conn):
+        return True
+    usuario, _senha = admin_env()
+    return bool(usuario)
 
 
 def _gerar_segredo():
@@ -126,6 +157,43 @@ def instalar_admin(conn, usuario, senha):
     return garantir_segredos(conn)
 
 
+def garantir_configuracao(conn):
+    """Sobe configurado sozinho com as variáveis do admin geral.
+
+    Com ADMIN_USUARIO + ADMIN_SENHA definidos, instala o
+    administrador no banco (na nuvem, via TURSO_URL/TURSO_TOKEN) se
+    ainda não existir, e sincroniza usuário/senha se as envs
+    mudarem — os segredos internos já gerados são preservados.
+    Sem as envs, só garante os segredos de um setup já feito.
+    Retorna True se o sistema está configurado.
+    """
+    usuario_env, senha_env = admin_env()
+    if usuario_env:
+        usuario_db, hash_db = credenciais_admin(conn)
+        sincronizado = (
+            usuario_db
+            and usuario_db.casefold() == usuario_env.casefold()
+            and hash_db
+            and _senha_confere(hash_db, senha_env)
+        )
+        if not sincronizado:
+            instalar_admin(conn, usuario_env, senha_env)
+        else:
+            garantir_segredos(conn)
+        return True
+    if setup_concluido(conn):
+        garantir_segredos(conn)
+        return True
+    return False
+
+
+def _senha_confere(senha_hash, senha):
+    try:
+        return bool(senha) and check_password_hash(senha_hash, senha)
+    except Exception:
+        return False
+
+
 def credenciais_admin(conn):
     """(usuario, senha_hash) do banco, ou (None, None) sem setup."""
     usuario = config_get(conn, K_USUARIO)
@@ -136,8 +204,16 @@ def credenciais_admin(conn):
 
 
 def senha_admin_ok(conn, usuario, senha):
+    if not senha:
+        return False
+    # Admin geral por env (ADMIN_USUARIO/ADMIN_SENHA) sempre entra,
+    # mesmo se o hash gravado no banco for de uma senha anterior.
+    usuario_env, senha_env = admin_env()
+    if usuario_env and (usuario or "").strip().casefold() == \
+            usuario_env.casefold() and senha == senha_env:
+        return True
     usuario_db, hash_db = credenciais_admin(conn)
-    if not usuario_db or not senha:
+    if not usuario_db:
         return False
     if (usuario or "").strip().casefold() != usuario_db.casefold():
         # Confere o hash mesmo com usuário errado (tempo parecido).
@@ -159,7 +235,7 @@ def webhook_token(conn):
     env = os.environ.get("KIWIFY_WEBHOOK_TOKEN", "").strip()
     if env:
         return env
-    if setup_concluido(conn):
+    if garantir_configuracao(conn):
         return garantir_segredos(conn).get(K_WEBHOOK_TOKEN)
     return None
 
@@ -171,7 +247,7 @@ def segredo_painel(conn):
     token_env = os.environ.get("KIWIFY_WEBHOOK_TOKEN", "").strip()
     if token_env:
         return hashlib.sha256(("painel:" + token_env).encode()).hexdigest()
-    if setup_concluido(conn):
+    if garantir_configuracao(conn):
         return garantir_segredos(conn).get(K_SEGREDO_PAINEL)
     return None
 
@@ -184,7 +260,7 @@ def segredo_admin(conn):
     if painel_env:
         return hashlib.sha256(
             ("admin-master:" + painel_env).encode()).hexdigest()
-    if setup_concluido(conn):
+    if garantir_configuracao(conn):
         return garantir_segredos(conn).get(K_SEGREDO_ADMIN)
     return None
 
@@ -201,7 +277,7 @@ def _fernet(conn):
     from cryptography.fernet import Fernet
 
     segredo = None
-    if setup_concluido(conn):
+    if garantir_configuracao(conn):
         segredo = garantir_segredos(conn).get(K_SEGREDO_CRIPTO)
     if not segredo:
         # Instalação antiga só com envs: deriva do token do webhook.

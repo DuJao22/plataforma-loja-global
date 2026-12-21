@@ -6,8 +6,20 @@ no SQLite Cloud.
 Sistema único (2026-12-20): a connection string é informada pelo João
 na tela de configuração inicial (/setup) e guardada na tabela `config`
 do banco local de partida (bootstrap) — nenhuma env é obrigatória.
-A env SQLITE_CLOUD_CONNECTION_STRING continua aceita como alternativa
-(compatibilidade/testes) e tem prioridade quando definida.
+
+Durabilidade do ponteiro (correção 2026-12-20, após redeploy zerar o
+disco e o sistema voltar "não configurado"): o ponteiro guardado só
+no disco local NÃO sobrevive a redeploy no Render free. Por isso a
+configuração do ADMIN GERAL são só 4 variáveis de ambiente no Render
+(Environment), lidas na inicialização de cada processo:
+  ADMIN_USUARIO   login do administrador geral
+  ADMIN_SENHA     senha do administrador geral
+  TURSO_URL       link do banco (libsql://<host>.turso.io)
+  TURSO_TOKEN     token do banco Turso
+Com as 4 definidas, todo redeploy sobe configurado sozinho, sem
+/setup e sem apagar dados. Legado aceito: BANCO_URL (URL+token
+juntos, ou URL com BANCO_TOKEN) e SQLITE_CLOUD_CONNECTION_STRING.
+O ponteiro do /setup continua como fallback sem env.
 
 Banco durável aceito (João aprovou o alternativo em 2026-12-20, porque
 o SQLite Cloud bloqueou projetos novos):
@@ -18,9 +30,11 @@ o SQLite Cloud bloqueou projetos novos):
 - SQLite Cloud: `sqlitecloud://...`, driver oficial `sqlitecloud`.
 
 - Com connection string (setup ou env), toda a configuração e os dados
-  vivem no banco na nuvem. Se o disco local zerar num redeploy, basta
-  repetir o /setup informando a mesma connection string: o sistema
-  reconhece a configuração existente e reconecta sem apagar nada.
+  vivem no banco na nuvem. Com BANCO_URL no Render, o redeploy
+  reconecta sozinho; sem a env, se o disco local zerar num redeploy,
+  basta repetir o /setup informando a mesma connection string: o
+  sistema reconhece a configuração existente e reconecta sem apagar
+  nada.
 - Sem connection string, SQLite local em DATABASE_PATH — no Render
   free o disco é efêmero e pode zerar em redeploy.
 
@@ -51,6 +65,14 @@ import sqlite3
 from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
 ENV_CONNECTION_STRING = "SQLITE_CLOUD_CONNECTION_STRING"
+# Ponteiro durável (correção 2026-12-20): as 4 variáveis do admin
+# geral no Render sobrevivem a redeploy — TURSO_URL + TURSO_TOKEN
+# ligam o banco; ADMIN_USUARIO + ADMIN_SENHA (config_sistema.py)
+# ligam o administrador. BANCO_URL/BANCO_TOKEN são legado aceito.
+ENV_TURSO_URL = "TURSO_URL"
+ENV_TURSO_TOKEN = "TURSO_TOKEN"
+ENV_BANCO_URL = "BANCO_URL"
+ENV_BANCO_TOKEN = "BANCO_TOKEN"
 
 CAMINHO_PADRAO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fidelidade.db")
 
@@ -136,6 +158,35 @@ def normalizar_connection_string(connection_string, token=""):
     return f"{cs}{separador}authToken={quote(token, safe='')}"
 
 
+def banco_url_env():
+    """Connection string vinda de variável de ambiente (ou "").
+
+    Prioridade: TURSO_URL + TURSO_TOKEN (as variáveis do admin
+    geral); legado BANCO_URL (+ BANCO_TOKEN); e a antiga
+    SQLITE_CLOUD_CONNECTION_STRING. É o ponteiro durável: definidas
+    uma vez no Render (Environment), todo redeploy reconecta no
+    mesmo banco na nuvem, sem apagar dados e sem repetir o /setup.
+    Nunca logar o valor retornado.
+    """
+    turso_url = os.environ.get(ENV_TURSO_URL, "").strip()
+    if turso_url:
+        return normalizar_connection_string(
+            turso_url, os.environ.get(ENV_TURSO_TOKEN, ""))
+    url = os.environ.get(ENV_BANCO_URL, "").strip()
+    if url:
+        return normalizar_connection_string(
+            url, os.environ.get(ENV_BANCO_TOKEN, ""))
+    return os.environ.get(ENV_CONNECTION_STRING, "").strip()
+
+
+def banco_ligado_por_env():
+    """True se TURSO_URL/BANCO_URL (ou env antiga) liga o banco.
+
+    Só o booleano vai para as telas/health — URL e token, nunca.
+    """
+    return bool(banco_url_env())
+
+
 def _parse_turso(connection_string):
     """(url_sem_token, token) de uma connection string do Turso."""
     partes = urlsplit(connection_string.strip())
@@ -154,8 +205,10 @@ def _parse_turso(connection_string):
 
 
 def _connection_string(database_path=None):
-    # Env (compatibilidade) tem prioridade; senão, o que o /setup guardou.
-    env = os.environ.get(ENV_CONNECTION_STRING, "").strip()
+    # BANCO_URL (ponteiro durável no Render) tem prioridade; depois a
+    # env antiga; por último, o ponteiro que o /setup guardou no disco
+    # local (que um redeploy pode zerar — por isso a env existe).
+    env = banco_url_env()
     if env:
         return env
     return _cs_do_bootstrap(database_path)
@@ -184,8 +237,9 @@ def _carregar_driver():
         import sqlitecloud
     except ImportError as exc:
         raise RuntimeError(
-            "SQLITE_CLOUD_CONNECTION_STRING está definida, mas o driver "
-            "oficial 'sqlitecloud' não está instalado. Instale as "
+            "A connection string do SQLite Cloud (BANCO_URL ou "
+            "SQLITE_CLOUD_CONNECTION_STRING) está definida, mas o "
+            "driver oficial 'sqlitecloud' não está instalado. Instale as "
             "dependências (pip install -r requirements.txt) e faça o "
             "redeploy. A connection string não foi exposta neste erro."
         ) from exc

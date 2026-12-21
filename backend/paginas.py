@@ -59,6 +59,9 @@ def register_paginas(app, get_db):
     def conn():
         c = get_db()
         cfg.garantir_tabela_config(c)
+        # Admin geral por env (ADMIN_USUARIO/ADMIN_SENHA + TURSO_*):
+        # sobe configurado sozinho, sem /setup, após qualquer redeploy.
+        cfg.garantir_configuracao(c)
         return c
 
     def base():
@@ -67,18 +70,38 @@ def register_paginas(app, get_db):
     # -- setup --------------------------------------------------------------
     @app.get("/api/setup/status")
     def setup_status():
-        c = conn()
+        try:
+            c = conn()
+            configurado = cfg.setup_concluido(c)
+        except Exception:
+            # Banco ligado por env mas inacessível (URL/token errados
+            # ou nuvem fora do ar): erro claro, nunca 500 genérico.
+            return jsonify(
+                configurado=False,
+                banco=database.backend_name(),
+                banco_por_env=database.banco_ligado_por_env(),
+                erro="não consegui conectar no banco na nuvem; confira "
+                     "as variáveis TURSO_URL e TURSO_TOKEN no Render e "
+                     "faça o redeploy"), 503
         return jsonify(
-            configurado=cfg.setup_concluido(c),
+            configurado=configurado,
             banco=database.backend_name(),
+            banco_por_env=database.banco_ligado_por_env(),
         )
 
     @app.post("/api/setup")
     def setup_post():
         if not _rate_limit_ok("setup", limite=10, janela=60):
             return jsonify(erro="muitas tentativas; aguarde um minuto"), 429
-        c = conn()
-        if cfg.setup_concluido(c):
+        try:
+            c = conn()
+            ja_configurado = cfg.setup_concluido(c)
+        except Exception:
+            return jsonify(
+                erro="não consegui conectar no banco na nuvem; confira "
+                     "as variáveis TURSO_URL e TURSO_TOKEN no Render e "
+                     "faça o redeploy"), 503
+        if ja_configurado:
             return jsonify(
                 erro="sistema já configurado; entre no /admin e altere "
                      "em Configurações"), 409
@@ -144,18 +167,19 @@ def register_paginas(app, get_db):
         checkout, liberação de cadastro, PIN de cada loja e segredos
         internos são gerados e cuidados pelo próprio sistema.</p>
         <div class="card">
+          <div class="ok" id="banco-env"></div>
           <label for="usuario">Usuário administrador</label>
           <input id="usuario" autocomplete="username" placeholder="Ex.: DuJao22">
           <label for="senha">Senha do administrador</label>
           <input id="senha" type="password" autocomplete="new-password"
                  placeholder="Pelo menos 8 caracteres">
-          <label for="cs">Banco na nuvem — Turso ou SQLite Cloud (opcional)</label>
+          <label for="cs" id="cs-label">Banco na nuvem — Turso ou SQLite Cloud (opcional)</label>
           <input id="cs" autocomplete="off"
                  placeholder="libsql://seu-banco.turso.io">
-          <label for="banco-token">Token do Turso (só se usar Turso)</label>
+          <label for="banco-token" id="banco-token-label">Token do Turso (só se usar Turso)</label>
           <input id="banco-token" type="password" autocomplete="off"
                  placeholder="Cole o token do banco aqui">
-          <small>Recomendado: <strong>Turso</strong> (grátis). Cole a URL
+          <small id="cs-ajuda">Recomendado: <strong>Turso</strong> (grátis). Cole a URL
           do banco no campo acima e o token no campo do token — ou tudo
           junto: <code>libsql://seu-banco.turso.io?authToken=SEU_TOKEN</code>.
           Também aceita connection string do SQLite Cloud
@@ -173,7 +197,21 @@ def register_paginas(app, get_db):
           if(s.configurado){document.querySelector('main').innerHTML=
             '<h1>Sistema já configurado ✅</h1><p>Entre com seu usuário e senha.</p>'+
             '<a class="btn" href="/admin">Abrir o painel do administrador</a>'+
-            '<a class="btn secundario" href="/admin/configuracoes">Configurações</a>';}
+            '<a class="btn secundario" href="/admin/configuracoes">Configurações</a>';
+            return;}
+          if(s.banco_por_env){
+            // Banco já ligado pelas variáveis TURSO_URL/TURSO_TOKEN: o
+            // redeploy reconecta sozinho, não precisa colar URL/token.
+            $('banco-env').innerHTML='<strong>Banco já ligado ✅</strong> '+
+              'pelas variáveis <code>TURSO_URL</code> e <code>TURSO_TOKEN</code> do Render — ele '+
+              'sobrevive a redeploy e nada é apagado. É só definir '+
+              'usuário e senha abaixo.';
+            $('banco-env').style.display='block';
+            ['cs-label','cs','banco-token-label','banco-token','cs-ajuda']
+              .forEach(id=>{$(id).style.display='none';});
+          }
+          if(s.erro){$('erro').textContent=s.erro;
+            $('erro').style.display='block';}
         });
         $('salvar').onclick=async()=>{
           $('erro').style.display='none';$('salvar').disabled=true;
@@ -368,6 +406,33 @@ def register_paginas(app, get_db):
             <button id="salvar-cs">Salvar connection string</button>
             <small>Trocar o banco não copia os dados atuais para o novo;
             use num sistema ainda sem lojas ou já com os dados lá.</small>
+            <h2>Admin geral: as 4 variáveis do Render</h2>
+            <p>O ponteiro salvo só nesta tela fica no disco do Render,
+            que um redeploy pode zerar. A configuração do
+            <strong>administrador geral</strong> são só 4 variáveis de
+            ambiente — com elas, o sistema sobe configurado sozinho
+            após qualquer redeploy, sem /setup e sem apagar nada:</p>
+            <ul>
+              <li><code>ADMIN_USUARIO</code> — login do administrador
+              geral (ex.: DuJao22)</li>
+              <li><code>ADMIN_SENHA</code> — senha do administrador
+              geral</li>
+              <li><code>TURSO_URL</code> — link do banco
+              (<code>libsql://seu-banco.turso.io</code>)</li>
+              <li><code>TURSO_TOKEN</code> — token do banco Turso</li>
+            </ul>
+            <p>Passo único, uma vez: no <strong>Render</strong>, abra o
+            serviço <strong>plataforma-loja-global</strong> →
+            <strong>Environment</strong> →
+            <strong>Add Environment Variable</strong>, cadastre as 4
+            variáveis acima e clique em
+            <strong>Save, rebuild, and deploy</strong>.</p>
+            <small>Confira em <code>/api/health</code>: deve responder
+            <code>"banco": "turso"</code> e
+            <code>"configurado": true</code>. Senha e token vão só no
+            Render, nunca no chat. Cada dono de loja continua no seu
+            container isolado: os dados de uma loja nunca aparecem
+            para outra.</small>
           </div>
           <div class="card">
             <h2>Trocar senha do administrador</h2>
@@ -395,7 +460,8 @@ def register_paginas(app, get_db):
           $('webhook-token').value=d.webhook_token||'(defina na Kiwify e no sistema)';
           $('banco-info').textContent='Banco atual: '+(d.banco==='turso'
             ?'Turso (durável)':d.banco==='sqlite-cloud'
-            ?'SQLite Cloud (durável)':'local'+(d.connection_string_definida?'':' — sem banco na nuvem'));
+            ?'SQLite Cloud (durável)':'local'+(d.connection_string_definida?'':' — sem banco na nuvem'))
+            +(d.banco_por_env?' — ligado pelas variáveis TURSO_URL/TURSO_TOKEN do Render (sobrevive a redeploy) ✅':'');
           return true;
         }
         $('entrar').onclick=async()=>{

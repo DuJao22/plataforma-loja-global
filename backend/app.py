@@ -157,13 +157,25 @@ def pin_ok(body, loja_slug=None):
 
 @app.get("/api/health")
 def health():
-    db()
-    # Só o nome do backend ("sqlite-cloud" ou "sqlite3-local");
-    # nenhum dado da connection string é exposto.
+    # Só o nome do backend ("turso", "sqlite-cloud" ou
+    # "sqlite3-local"); nenhum dado da connection string é exposto.
     import config_sistema as _cfg
+    try:
+        conn = db()
+        # Com as 4 variáveis do admin geral (ADMIN_USUARIO,
+        # ADMIN_SENHA, TURSO_URL, TURSO_TOKEN), sobe configurado
+        # sozinho após qualquer redeploy, sem /setup.
+        configurado = _cfg.garantir_configuracao(conn)
+    except Exception:
+        return jsonify(
+            ok=False, servico="plataforma-loja-global",
+            banco=_backend_name(), configurado=False,
+            erro="não consegui conectar no banco de dados; confira "
+                 "as variáveis TURSO_URL e TURSO_TOKEN no Render e "
+                 "faça o redeploy"), 503
     return jsonify(ok=True, servico="plataforma-loja-global",
                    banco=_backend_name(),
-                   configurado=_cfg.setup_concluido(db()))
+                   configurado=configurado)
 
 
 @app.post("/api/cartoes")

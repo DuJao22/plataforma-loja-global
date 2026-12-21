@@ -18,7 +18,7 @@ import unittest
 
 _TMP = tempfile.mkdtemp(prefix="saas-test-")
 os.environ["DATABASE_PATH"] = os.path.join(_TMP, "inicial.db")
-ENVS_SEGREDO = ("KIWIFY_WEBHOOK_TOKEN", "PAINEL_SECRET", "ADMIN_MASTER_SECRET",
+ENVS_SEGREDO = ("ADMIN_USUARIO", "ADMIN_SENHA", "TURSO_URL", "TURSO_TOKEN", "BANCO_URL", "BANCO_TOKEN", "KIWIFY_WEBHOOK_TOKEN", "PAINEL_SECRET", "ADMIN_MASTER_SECRET",
                 "ADMIN_MASTER_PASSWORD", "ADMIN_MASTER_PASSWORD_HASH",
                 "ADMIN_MASTER_TOKEN", "ADMIN_MASTER_USERNAME", "LOJA_PIN",
                 "SQLITE_CLOUD_CONNECTION_STRING", "KIWIFY_WEBHOOK_DEBUG_TOKEN")
@@ -282,6 +282,60 @@ class SaasTest(unittest.TestCase):
             f"/api/vitrine/{slug_b}/conta",
             headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(resp.status_code, 403)
+
+        # Container isolado: pedido, cliente (CRM), despesa e
+        # financeiro da A não vazam para a B — nem leitura, nem
+        # edição, nem dashboard/painel.
+        pedido_a = self.client.post(f"/api/vitrine/{slug_a}/pedidos", json={
+            "cliente": {"nome": "Maria", "email": "maria@exemplo.com"},
+            "itens": [{"produto_id": produto_a["id"], "quantidade": 1}],
+            "entrega": {"tipo": "retirada"},
+            "pagamento": {"metodo": "entrega"}}).get_json()["pedido"]
+        self.client.post("/api/lojista/despesas", headers=headers_a, json={
+            "descricao": "Aluguel da A", "categoria": "Fixo", "valor": 30})
+        # Pedidos: B não lista, não abre e não altera pedido da A.
+        pedidos_b = self.client.get(
+            "/api/lojista/pedidos", headers=headers_b).get_json()
+        self.assertEqual(pedidos_b["total"], 0)
+        self.assertEqual(self.client.get(
+            f"/api/lojista/pedidos/{pedido_a['id']}",
+            headers=headers_b).status_code, 404)
+        self.assertEqual(self.client.patch(
+            f"/api/lojista/pedidos/{pedido_a['id']}", headers=headers_b,
+            json={"status": "confirmado"}).status_code, 404)
+        # Clientes (CRM): Maria é cliente só da A.
+        clientes_a = self.client.get(
+            "/api/lojista/clientes", headers=headers_a).get_json()["clientes"]
+        maria = [c for c in clientes_a
+                 if c["email"] == "maria@exemplo.com"][0]
+        clientes_b = self.client.get(
+            "/api/lojista/clientes", headers=headers_b).get_json()["clientes"]
+        self.assertNotIn("maria@exemplo.com",
+                         [c["email"] for c in clientes_b])
+        self.assertEqual(self.client.get(
+            f"/api/lojista/clientes/{maria['id']}",
+            headers=headers_b).status_code, 404)
+        self.assertEqual(self.client.patch(
+            f"/api/lojista/clientes/{maria['id']}", headers=headers_b,
+            json={"observacao": "invasão"}).status_code, 404)
+        # Financeiro e dashboard da B zerados (sem venda/despesa da A).
+        financeiro_b = self.client.get(
+            "/api/lojista/financeiro", headers=headers_b).get_json()
+        self.assertEqual(financeiro_b["receita_bruta"], 0)
+        self.assertEqual(financeiro_b["despesas"], 0)
+        dashboard_b = self.client.get(
+            "/api/lojista/dashboard", headers=headers_b).get_json()
+        self.assertEqual(dashboard_b["faturamento"]["total"], 0)
+        self.assertEqual(dashboard_b["vendas_hoje"]["pedidos"], 0)
+        # Painel: token da B só enxerga a loja B; login cruzado falha.
+        painel_b = self.client.get(
+            "/api/painel/loja", headers=headers_b).get_json()
+        self.assertEqual(painel_b["loja"]["slug"], slug_b)
+        self.assertNotIn(produto_a["id"],
+                         [p["id"] for p in painel_b["loja"]["produtos"]])
+        self.assertEqual(self.client.post("/api/painel/login", json={
+            "slug": slug_a, "email": "dono@b.com.br",
+            "senha": "senha-lojista-teste"}).status_code, 401)
 
     def test_cliente_cadastro_conta_favorito_endereco_lgpd(self):
         slug, headers = self.criar_loja()
